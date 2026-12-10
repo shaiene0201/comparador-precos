@@ -6,8 +6,11 @@ import {
   supabase, MERCADOS, nomeMercado,
   type Favorito, type Item, type Lista, type MercadoId, type Perfil,
 } from "@/lib/supabase";
+import { PainelPrecos } from "./precos";
 
 type Aba = "lista" | "favoritos" | "partilha";
+
+const semAcento = (t: string) => t.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().trim();
 
 const chaveFav = (nome: string, mercado: string | null) => `${nome.trim().toLowerCase()}|${mercado ?? ""}`;
 
@@ -193,11 +196,17 @@ function App({ sessao }: { sessao: Session }) {
         {aviso && <div className="aviso" onClick={() => setAviso("")}>{aviso}</div>}
         {erro && <div className="erro" onClick={() => setErro("")}>Algo correu mal: {erro} (toque para fechar)</div>}
 
-        {aba === "lista" && (
-          <AbaLista
-            itens={itens} favoritos={favoritos} favPorChave={favPorChave}
-            onAdicionar={adicionar} onAtualizar={atualizar} onApagar={apagar}
-            onLimpar={limparComprados} onFavorito={alternarFavorito}
+        {aba === "lista" && listaId && (
+          <PainelPrecos
+            listaId={listaId} itens={itens} onErro={setErro} onAviso={setAviso}
+            renderLista={(resumo, abrir) => (
+              <AbaLista
+                itens={itens} favoritos={favoritos} favPorChave={favPorChave}
+                onAdicionar={adicionar} onAtualizar={atualizar} onApagar={apagar}
+                onLimpar={limparComprados} onFavorito={alternarFavorito}
+                resumo={resumo} abrir={abrir}
+              />
+            )}
           />
         )}
         {aba === "favoritos" && (
@@ -236,11 +245,20 @@ function AbaLista(props: {
   onApagar: (item: Item) => Promise<void>;
   onLimpar: () => Promise<void>;
   onFavorito: (nome: string, mercado: MercadoId | null) => Promise<void>;
+  resumo?: (item: Item) => React.ReactNode;
+  abrir?: (item: Item) => void;
 }) {
   const { itens, favoritos, favPorChave } = props;
   const [texto, setTexto] = useState("");
   const [mercado, setMercado] = useState<MercadoId | "">("");
+  const [cadastro, setCadastro] = useState<{ nome: string; estado: string }[]>([]);
   const campo = useRef<HTMLInputElement>(null);
+
+  // nomes ja cadastrados (itens habituais e tudo o que alguem ja pos numa lista), para sugerir enquanto escreve
+  useEffect(() => {
+    supabase.from("termos").select("nome,estado").order("nome").limit(3000)
+      .then(({ data }) => setCadastro((data ?? []) as { nome: string; estado: string }[]));
+  }, []);
 
   const porComprar = itens.filter((x) => !x.comprado);
   const comprados = itens.filter((x) => x.comprado);
@@ -248,8 +266,16 @@ function AbaLista(props: {
   const t = texto.trim().toLowerCase();
   const sugestoes = favoritos
     .filter((f) => !naLista.has(chaveFav(f.nome, f.mercado)))
-    .filter((f) => !t || f.nome.toLowerCase().includes(t))
+    .filter((f) => !t || semAcento(f.nome).includes(semAcento(t)))
     .slice(0, 12);
+  const ta = semAcento(t);
+  const jaSugeridos = new Set(sugestoes.map((f) => semAcento(f.nome)));
+  const doCadastro = ta.length < 2 ? [] : cadastro
+    .filter((c) => semAcento(c.nome).includes(ta))
+    .filter((c) => !jaSugeridos.has(semAcento(c.nome)) && !naLista.has(chaveFav(c.nome, mercado || null)))
+    .sort((a, b) => Number(!semAcento(a.nome).startsWith(ta)) - Number(!semAcento(b.nome).startsWith(ta))
+      || Number(a.estado !== "pronto") - Number(b.estado !== "pronto") || a.nome.localeCompare(b.nome))
+    .slice(0, 8);
 
   const enviar = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -264,7 +290,10 @@ function AbaLista(props: {
     return (
       <li key={x.id} className={`item${x.comprado ? " feito" : ""}`}>
         <input type="checkbox" checked={x.comprado} onChange={() => props.onAtualizar(x, { comprado: !x.comprado })} aria-label={`Comprado: ${x.nome}`} />
-        <span className="nome">{x.nome}{x.mercado && <span className="etiqueta">{nomeMercado(x.mercado)}</span>}</span>
+        <span className="nome" onClick={() => props.abrir?.(x)} role={props.abrir ? "button" : undefined}>
+          {x.nome}{x.mercado && <span className="etiqueta">{nomeMercado(x.mercado)}</span>}
+          {props.resumo?.(x)}
+        </span>
         {!x.comprado && (
           <span className="qtd">
             <button onClick={() => x.quantidade > 1 ? props.onAtualizar(x, { quantidade: x.quantidade - 1 }) : props.onApagar(x)} aria-label="Menos">−</button>
@@ -291,6 +320,16 @@ function AbaLista(props: {
             {MERCADOS.map((m) => <option key={m.id} value={m.id}>Só no {m.nome}</option>)}
           </select>
         </div>
+        {doCadastro.length > 0 && (
+          <div className="sugestoes-cadastro">
+            {doCadastro.map((c) => (
+              <button type="button" key={c.nome} onClick={async () => { await props.onAdicionar(c.nome, mercado || null); setTexto(""); campo.current?.focus(); }}>
+                <span>{c.nome}</span>
+                <small>{c.estado === "pronto" ? "com preços" : "à procura de preços"}</small>
+              </button>
+            ))}
+          </div>
+        )}
         {sugestoes.length > 0 && (
           <div className="sugestoes">
             {sugestoes.map((f) => (
