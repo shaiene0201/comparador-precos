@@ -1,0 +1,30 @@
+name: Recolha diaria de precos
+
+on:
+  schedule:
+    - cron: "17 3 * * *"   # 03:17 em Portugal no inverno (04:17 no verao)
+  workflow_dispatch:        # tambem da para correr a mao em Actions
+
+concurrency:
+  group: recolha-diaria
+  cancel-in-progress: false
+
+jobs:
+  recolha:
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    env:
+      SUPABASE_DB_URL: ${{ secrets.SUPABASE_DB_URL }}
+      # valores pensados para caber nos 2000 minutos gratis/mes de um repositorio privado
+      ORCAMENTO_MIN: "320"
+      PAUSA_SEGUNDOS: "2"
+      PAGINAS_DESCOBERTA: "25"
+      MELHORES_POR_MERCADO: "3"
+      DIAS_REDESCOBERTA: "14"
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - run: pip install -r requirements.txt
+      - run: python coleta/recolha.py diario
