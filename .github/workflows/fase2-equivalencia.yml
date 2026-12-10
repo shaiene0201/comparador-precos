@@ -1,0 +1,24 @@
+name: Fase 2 - equivalencia de produtos
+
+on:
+  workflow_dispatch:
+
+jobs:
+  equivalencia:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - run: pip install -r requirements.txt
+      - name: Montar catalogo e comparar
+        run: python coleta/fase2.py
+      - name: Guardar catalogo e relatorio
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: resultados-fase2
+          path: saida/
+          retention-days: 14
