@@ -243,6 +243,7 @@ def extrair_pingodoce(html: str) -> dict:
     if m:
         d["preco_antes"] = float(m.group(1))
     promo = [_texto(x) for x in re.findall(r'product-tile-promo-label"[^>]*alt="([^"]+)"', bloco)]
+    promo = [x for x in promo if x.lower() not in ("apenas", "promo", "promoção", "")]
     fim_promo = re.search(r'product-promo-end">([^<]+)<', bloco)
     if fim_promo:
         promo.append(_texto(fim_promo.group(1)))
