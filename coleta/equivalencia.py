@@ -95,6 +95,8 @@ class RegraItem:
     tamanhos_unidade: tuple[float, float] | None = None   # (min, max) por unidade; fora = excluido
     nota: str = ""                     # aviso mostrado por baixo do titulo
     pack_unidade: tuple[float, float] | None = None  # tamanho (min, max) de cada unidade num pack; o numero de unidades e livre
+    confirma_categoria: tuple[str, ...] = ()  # termos que, na categoria do site, confirmam o produto
+    nome_comeca: tuple[str, ...] = ()         # se preenchido, o nome tem de comecar por um destes termos
     agrupar_por_tamanho: bool = False  # ovos: seccoes por tamanho (XL, L, M...) em vez de individual/pack
 
 
@@ -105,26 +107,31 @@ ITENS = {
         obrigatorio=[["leite", "meio gordo"]],
         exclui=["lactose", "achocolat", "chocolate", "cacau", "soja", "aveia", "amendoa", "arroz", "coco",
                 "vegetal", "condensado", " po ", "evaporado", "proteina", "fermentado", "kefir", "cafe",
-                "morango", "baunilha", "infantil", "crescimento"],
+                "morango", "baunilha", "infantil", "crescimento", "cabra", "ovelha", "livre"],
         medida="L",
         tamanhos_unidade=(1.0, 1.0),   # so 1 L; mini-pacotes e garrafoes contam como tamanho fora do comum
         pack_unidade=(1.0, 1.0),
+        confirma_categoria=("meio gordo",),
     ),
     "achocolatado": RegraItem(
         nome="Achocolatado (bebida pronta: caixinhas e garrafas)",
         palavras_url=[["achocolatado"], ["leite", "chocolate"], ["bebida", "chocolate"]],
         obrigatorio=[["achocolatad"], ["leite", "chocolate"], ["bebida", "chocolate"]],
         exclui=[" po ", "soluvel", "cereais", "bolacha", "biscoito", "barra", "gelado", "iogurte",
-                "sobremesa", "pudim", "tablete", "creme", "bombom", "cacau magro"],
+                "sobremesa", "pudim", "tablete", "creme", "bombom", "cacau magro", "capsula", "bolito", "bolo",
+                "vegetal", "soja", "aveia", "amendoa", "arroz", "coco", "proteina", "protein", "lactose"],
         medida="L",
-        pack_unidade=(0.15, 1.0)  # caixinhas ou garrafas de 1 L,
+        pack_unidade=(0.15, 1.0),  # caixinhas ou garrafas de 1 L
+        confirma_categoria=("achocolatad",),
     ),
     "achocolatado em po": RegraItem(
         nome="Achocolatado em pó",
         palavras_url=[["achocolatado", "po"], ["chocolate", "po"], ["cacau", "po"], ["nesquik"]],
-        obrigatorio=[["achocolatad", " po "], ["chocolate", " po "], ["cacau", " po "], ["nesquik"]],
+        obrigatorio=[["achocolatad", " po "], ["chocolate", " po "], ["cacau", " po "]],
         exclui=["bolo", "sobremesa", "mousse", "cereais", "barra", "bolacha", "pronto", "uht", "bebida",
-                "leite achocolatado", "capsula"],
+                "leite achocolatado", "capsula", "culinaria", "cacau", "panqueca", "proteina", "protein",
+                "morango", "baunilha", "pepitas", "cobertura", "suplemento", "queijinho", "cafe"],
+        confirma_categoria=("achocolatad", "chocolate em po"),
         medida="kg",
         nota="Por quilo, e por isso não comparável com a bebida pronta: com o pó ainda entra o leite.",
     ),
@@ -133,9 +140,11 @@ ITENS = {
         palavras_url=[["ovos"]],
         obrigatorio=[["ovos"], ["ovo "]],
         exclui=["chocolate", "pascoa", "trouxas", "doce", "codorniz", "liquido", "clara", "gema", "kinder",
-                "moles", "massa", "surpresa", "pao", "bolo", "maionese"],
+                "moles", "massa", "surpresa", "pao", "bolo", "maionese", "cozidos", "cozido"],
         medida="un",
         agrupar_por_tamanho=True,
+        nome_comeca=("ovos", "ovo "),
+        confirma_categoria=("ovos",),
         nota="Comparados pelo preço por ovo, separados por tamanho. O tipo de criação não conta.",
     ),
     "ice tea": RegraItem(
@@ -146,6 +155,7 @@ ITENS = {
         medida="L",
         tamanhos_unidade=(0.15, 0.25),  # caixinhas de 200/250 ml; garrafas ficam de fora
         pack_unidade=(0.15, 0.25),
+        confirma_categoria=("ice tea", "iced tea", "cha"),
     ),
 }
 
@@ -166,20 +176,27 @@ def classificar(item: RegraItem, nome: str, categoria: str, embalagem_site: str)
     # (ex.: "Cafe, Cha e Achocolatados" nao faz de um cafe um achocolatado)
     if not any(all(t in so_nome for t in grupo) for grupo in item.obrigatorio):
         return Classificacao(False, "alta", "nao corresponde ao item")
+    if item.nome_comeca and not norm(nome).strip().startswith(item.nome_comeca):
+        return Classificacao(False, "alta", "não é o produto em si (nome não começa por ovos)")
     for termo in item.exclui:
         if termo in so_nome:
             return Classificacao(False, "alta", f"excluido: '{termo.strip()}'")
 
     emb = ler_embalagem(embalagem_site, nome, contar_unidades=item.medida == "un")
     if emb is None:
-        return Classificacao(True, "baixa", "embalagem nao identificada")
+        return Classificacao(False, "baixa", "embalagem não identificada (confirmar à mão)")
     if emb.medida != item.medida:
         return Classificacao(False, "baixa", f"medida em {emb.medida}, esperado {item.medida}")
     # "Pack 6" so no nome, com embalagem do site a dizer o volume de uma unidade
     if emb.unidades == 1:
         n = unidades_no_nome(nome)
         if n:
-            emb = Embalagem(n, emb.qtd_unidade, emb.medida)
+            # "Pack 8" no nome com "8 L" no site: o site deu o total, nao o volume de cada unidade
+            texto_emb = (embalagem_site or "").lower()
+            if "x" not in texto_emb.replace("ex", "") and emb.qtd_unidade / n >= 0.1:
+                emb = Embalagem(n, round(emb.qtd_unidade / n, 4), emb.medida)
+            else:
+                emb = Embalagem(n, emb.qtd_unidade, emb.medida)
 
     # packs: qualquer numero de unidades serve; o preco por litro diz qual compensa
     if emb.unidades > 1 and item.pack_unidade:
@@ -194,8 +211,8 @@ def classificar(item: RegraItem, nome: str, categoria: str, embalagem_site: str)
 
     # Certeza baixa quando o site nao confirma pela categoria
     cat = norm(categoria)
-    confirma = any(all(t in cat for t in grupo) for grupo in item.obrigatorio) or (
-        item.nome.startswith("Leite") and "meio gordo" in cat)
+    confirma = any(all(t in cat for t in grupo) for grupo in item.obrigatorio) or any(
+        t in cat for t in item.confirma_categoria)
     return Classificacao(True, "alta" if confirma else "baixa",
                          "" if confirma else "categoria do site nao confirma", emb)
 
