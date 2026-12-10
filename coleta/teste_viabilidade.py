@@ -74,7 +74,12 @@ class Resultado:
     nome: str = ""
     preco: float | None = None
     preco_unidade: str = ""
+    embalagem: str = ""
+    preco_antes: float | None = None
     promocao: bool | None = None
+    promo_texto: str = ""
+    categoria: str = ""
+    marca: str = ""
     metodo_extracao: str = ""
     erro: str = ""
 
@@ -150,61 +155,106 @@ def _numero(texto: str) -> float | None:
     return float(m.group(1).replace(",", "."))
 
 
-def extrair(html: str) -> dict:
-    """Tenta varios metodos, do mais fiavel ao mais fragil."""
-    dados = {"nome": "", "preco": None, "preco_unidade": "", "promocao": None, "metodo": ""}
+def _texto(fragmento: str) -> str:
+    return re.sub(r"\s+", " ", unescape(re.sub(r"<[^>]+>", " ", fragmento))).strip()
 
-    # 1. JSON-LD (schema.org Product)
+
+def _json_ld(html: str) -> dict:
     for bloco in re.findall(r'<script[^>]+application/ld\+json[^>]*>(.*?)</script>', html, re.S | re.I):
         try:
             obj = json.loads(bloco.strip())
         except json.JSONDecodeError:
             continue
-        candidatos = obj if isinstance(obj, list) else obj.get("@graph", [obj]) if isinstance(obj, dict) else []
-        for c in candidatos:
+        for c in (obj if isinstance(obj, list) else [obj]):
             if isinstance(c, dict) and "Product" in str(c.get("@type", "")):
-                ofertas = c.get("offers") or {}
-                if isinstance(ofertas, list):
-                    ofertas = ofertas[0] if ofertas else {}
-                preco = ofertas.get("price") or ofertas.get("lowPrice")
-                if preco is not None:
-                    dados.update(nome=c.get("name", ""), preco=float(str(preco).replace(",", ".")), metodo="json-ld")
-                    break
-        if dados["preco"] is not None:
-            break
+                return c
+    return {}
 
-    # 2. Meta tags / microdata
-    if dados["preco"] is None:
-        m = re.search(r'(?:itemprop|property)="(?:price|product:price:amount)"[^>]*content="([^"]+)"', html, re.I) \
-            or re.search(r'content="([^"]+)"[^>]*(?:itemprop|property)="(?:price|product:price:amount)"', html, re.I)
-        if m:
-            dados.update(preco=_numero(m.group(1)), metodo="meta")
 
-    # 3. Classes conhecidas do Continente (Salesforce Commerce Cloud)
-    if dados["preco"] is None:
-        m = re.search(r'class="[^"]*ct-price-formatted[^"]*"[^>]*>\s*([^<]+)<', html)
-        if m:
-            dados.update(preco=_numero(m.group(1)), metodo="classe-continente")
+def _base(html: str) -> dict:
+    ld = _json_ld(html)
+    marca = ld.get("brand", {})
+    return {
+        "nome": ld.get("name", ""), "marca": marca.get("name", "") if isinstance(marca, dict) else str(marca),
+        "preco": None, "preco_antes": None, "preco_unidade": "", "embalagem": "",
+        "promocao": False, "promo_texto": "", "categoria": "", "metodo": "", "disponivel": True, "_ld": ld,
+    }
 
-    # 4. Ultimo recurso: primeiro valor "x,xx €" da pagina (marcado como fragil)
-    if dados["preco"] is None:
-        m = re.search(r"(\d+,\d{2})\s*(?:&nbsp;|\xa0|\s)?€", html)
-        if m:
-            dados.update(preco=_numero(m.group(1)), metodo="regex-fragil")
 
-    if not dados["nome"]:
-        m = re.search(r'<meta[^>]+property="og:title"[^>]+content="([^"]+)"', html, re.I) \
-            or re.search(r"<title>(.*?)</title>", html, re.S | re.I)
-        if m:
-            dados["nome"] = unescape(m.group(1)).split("|")[0].strip()
+def extrair_continente(html: str) -> dict:
+    d = _base(html)
+    ini = html.find('class="row no-gutters product-detail')
+    fim = html.find("ct-pdp--favorite-addCTA", ini)
+    bloco = html[ini:fim] if ini >= 0 and fim > ini else ""
 
-    m = re.search(r"(\d+,\d{2})\s*(?:&nbsp;|\xa0|\s)?€\s*/\s*(L|Lt|Kg|kg|un|Un)\b", html)
+    m = re.search(r'pwc-tile--price-primary[^>]*>(.*?)</span>\s*</span>', bloco, re.S)
     if m:
-        dados["preco_unidade"] = f"{m.group(1)} €/{m.group(2)}"
+        d["preco"], d["metodo"] = _numero(_texto(m.group(1)).replace(" ", "")), "continente-html"
+    elif d["_ld"].get("offers", {}).get("price"):
+        d["preco"], d["metodo"] = float(d["_ld"]["offers"]["price"]), "json-ld"
 
-    baixo = html.lower()
-    dados["promocao"] = any(s in baixo for s in ["promocao", "promoção", "price reduced", "preço anterior", "desconto", "poupe"])
-    return dados
+    m = re.search(r'pwc-tile--price-secondary[^"]*">([^<]*)<', bloco)
+    if m and _texto(m.group(1)):
+        d["preco_unidade"] = _texto(m.group(1))
+    m = re.search(r'ct-pdp--unit[^>]*>([^<]+)<', bloco)
+    if m:
+        d["embalagem"] = _texto(m.group(1)).removeprefix("emb. ")
+    m = re.search(r'class="list\s*"[^>]*>(.*?)</div>', bloco, re.S)
+    if m and _texto(m.group(1)):
+        antes = _texto(m.group(1))
+        d["preco_antes"] = _numero(antes.replace("PVPR", ""))
+        # PVPR = preco recomendado pelo fabricante, nao e promocao da loja
+        if "PVPR" not in antes and d["preco_antes"] and d["preco"] and d["preco_antes"] > d["preco"]:
+            d["promocao"], d["promo_texto"] = True, f"antes {antes}"
+        elif "PVPR" in antes:
+            d["promo_texto"] = f"PVPR {d['preco_antes']:.2f} €" if d["preco_antes"] else ""
+
+    m = re.search(r'data-product-detail-impression="([^"]+)"', html)
+    if m:
+        try:
+            item = json.loads(unescape(m.group(1)))["items"][0]
+            d["categoria"] = " > ".join(item[k] for k in ("item_category2", "item_category3", "item_category4") if item.get(k))
+            d["marca"] = d["marca"] or item.get("item_brand", "")
+        except (json.JSONDecodeError, KeyError, IndexError):
+            pass
+    return d
+
+
+def extrair_pingodoce(html: str) -> dict:
+    d = _base(html)
+    ini = html.find('class="product-unit-measure"')
+    fim = html.find("pdp-bottom-bar", ini)
+    bloco = html[ini:fim] if ini >= 0 and fim > ini else ""
+
+    m = re.search(r'product-unit-measure">([^<]+)<', bloco)
+    if m:
+        partes = [p.strip() for p in _texto(m.group(1)).split("|")]
+        d["embalagem"] = partes[0]
+        if len(partes) > 1:
+            d["preco_unidade"] = partes[1]
+    if 'class="product-unavailable"' in bloco:
+        d["disponivel"] = False
+    m = re.search(r'class="sales">\s*<span class="value" content="([\d.]+)"', bloco)
+    if m:
+        d["preco"], d["metodo"] = float(m.group(1)), "pingodoce-html"
+        if d["preco"] == 0:
+            d["preco"], d["disponivel"] = None, False
+    m = re.search(r'strike-through list">\s*<span class="value" content="([\d.]+)"', bloco)
+    if m:
+        d["preco_antes"] = float(m.group(1))
+    promo = [_texto(x) for x in re.findall(r'product-tile-promo-label"[^>]*alt="([^"]+)"', bloco)]
+    fim_promo = re.search(r'product-promo-end">([^<]+)<', bloco)
+    if fim_promo:
+        promo.append(_texto(fim_promo.group(1)))
+    if promo or (d["preco_antes"] and d["preco"] and d["preco_antes"] > d["preco"]):
+        d["promocao"], d["promo_texto"] = True, " · ".join(promo)
+    m = re.search(r"/produtos/(.+)/[^/]+\.html", str(d["_ld"].get("@id", "")))
+    if m:
+        d["categoria"] = " > ".join(p.replace("-", " ").replace("%E2%80%8B", "") for p in m.group(1).split("/"))
+    return d
+
+
+EXTRATORES = {"continente": extrair_continente, "pingodoce": extrair_pingodoce}
 
 
 def testar_mercado(cliente: Cliente, nome: str, base: str, pasta_html: Path) -> ResumoMercado:
@@ -286,10 +336,13 @@ def testar_mercado(cliente: Cliente, nome: str, base: str, pasta_html: Path) -> 
             resumo.bloqueado = True
             resumo.nota = f"Bloqueio em pagina de produto ({resp.status_code}). Parei este mercado sem tentar contornar."
             break
-        d = extrair(resp.text)
-        r.nome, r.preco, r.preco_unidade, r.promocao, r.metodo_extracao = (
-            d["nome"], d["preco"], d["preco_unidade"], d["promocao"], d["metodo"])
-        if r.preco is None:
+        d = EXTRATORES[nome](resp.text)
+        for campo in ("nome", "preco", "preco_unidade", "embalagem", "preco_antes", "promocao", "promo_texto", "categoria", "marca"):
+            setattr(r, campo, d[campo])
+        r.metodo_extracao = d["metodo"]
+        if not d["disponivel"]:
+            r.erro = "sem preco (indisponivel online)"
+        elif r.preco is None:
             r.erro = "pagina obtida mas preco nao extraido"
         print(f"  {alvo}: {r.estado_http} | {r.preco} | {r.metodo_extracao or r.erro}")
         resumo.resultados.append(r)
@@ -302,7 +355,7 @@ def escrever_relatorio(resumos: list[ResumoMercado]) -> str:
     linhas = [f"# Teste de viabilidade da recolha ({agora})", ""]
     for r in resumos:
         ok = sum(1 for x in r.resultados if x.preco is not None)
-        fragil = sum(1 for x in r.resultados if x.metodo_extracao == "regex-fragil")
+        fragil = 0
         veredito = (
             "BLOQUEADO" if r.bloqueado else
             "SEM ACESSO" if not r.robots_ok else
@@ -314,12 +367,14 @@ def escrever_relatorio(resumos: list[ResumoMercado]) -> str:
         ]
         if r.nota:
             linhas.append(f"- Nota: {r.nota}")
-        linhas += ["", "| Alvo | HTTP | Nome na pagina | Preco | Por unidade | Promo? | Metodo / erro |", "|---|---|---|---|---|---|---|"]
+        linhas += ["", "| Alvo | Nome na pagina | Marca | Embalagem | Preco | Por unidade | Promo | Categoria | Metodo / erro |",
+                   "|---|---|---|---|---|---|---|---|---|"]
         for x in r.resultados:
+            promo = (f"sim ({x.promo_texto})" if x.promo_texto else "sim") if x.promocao else (x.promo_texto or "nao")
             linhas.append(
-                f"| {x.produto_alvo} | {x.estado_http or ''} | {x.nome[:50]} | "
+                f"| {x.produto_alvo} | {x.nome[:45]} | {x.marca} | {x.embalagem} | "
                 f"{'' if x.preco is None else f'{x.preco:.2f} €'} | {x.preco_unidade} | "
-                f"{'' if x.promocao is None else ('sim' if x.promocao else 'nao')} | {x.metodo_extracao or x.erro} |"
+                f"{promo} | {x.categoria[:50]} | {x.metodo_extracao or x.erro} |"
             )
         linhas.append("")
     return "\n".join(linhas)
