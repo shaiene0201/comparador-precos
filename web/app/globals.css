@@ -163,3 +163,5 @@ details.secao summary { color: var(--suave); cursor: pointer; margin: 0 4px 8px;
 .linha-controlos { display: flex; gap: 8px; align-items: center; }
 .linha-controlos .segmentos { flex: 1; margin-bottom: 0; }
 .linha-controlos .atualizar { flex: none; align-self: auto; }
+.linha-mercado.clicavel { cursor: pointer; }
+.seta { color: var(--suave); font-size: 14px; margin-left: 4px; }

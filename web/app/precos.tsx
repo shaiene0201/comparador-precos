@@ -341,41 +341,67 @@ function totaisPorMercado(itens: Item[], infoPorTermo: Map<number, InfoItem>, or
   return MERCADOS.filter((m) => VALE_PARA_VILA_REAL.has(m.id)).map((m) => {
     let total = 0;
     const faltam: Item[] = [];
-    let algum = false;
+    const linhas: { item: Item; o: Opcao }[] = [];
     for (const item of itens) {
       if (item.mercado && item.mercado !== m.id) { faltam.push(item); continue; }
       const o = escolher(item.termo_id != null ? infoPorTermo.get(item.termo_id) : undefined, m.id, ordem);
       if (!o) { faltam.push(item); continue; }
-      algum = true;
+      linhas.push({ item, o });
       total += o.preco * item.quantidade;
     }
-    return { mercado: m.id, total, faltam, algum };
+    return { mercado: m.id, total, faltam, linhas, algum: linhas.length > 0 };
   }).filter((t) => t.algum).sort((a, b) => a.faltam.length - b.faltam.length || a.total - b.total);
 }
 
 function VisaoMercado({ itens, infoPorTermo, onAbrir, ordem }: { itens: Item[]; infoPorTermo: Map<number, InfoItem>; onAbrir: (i: Item) => void; ordem: Ordem }) {
   const totais = totaisPorMercado(itens, infoPorTermo, ordem);
+  const [abertos, setAbertos] = useState<Set<string>>(new Set());
+  const alternar = (m: string) => setAbertos((a) => { const n = new Set(a); if (n.has(m)) n.delete(m); else n.add(m); return n; });
   if (itens.length === 0) return <div className="vazio">Nada por comprar.</div>;
   if (totais.length === 0) return <div className="vazio">Ainda não há preços para estes itens.</div>;
   const melhor = totais[0];
   return (
     <>
-      <p className="ajuda">Total da lista inteira em cada mercado. Os que têm todos os itens aparecem primeiro, do mais barato ao mais caro.</p>
-      {totais.map((t) => (
-        <div className={`cartao${t === melhor && t.faltam.length === 0 ? " destaque" : ""}`} key={t.mercado}>
-          <div className="linha-mercado">
-            <ChipMercado id={t.mercado} />
-            <span className="total-medio">{eur(t.total)}</span>
-          </div>
-          {t.faltam.length === 0 ? <div className="ajuda">Tem todos os itens da lista.</div> : (
-            <div className="ajuda">
-              Faltam {t.faltam.length}: {t.faltam.map((i, k) => (
-                <span key={i.id}><a onClick={() => onAbrir(i)}>{i.nome}</a>{k < t.faltam.length - 1 ? ", " : ""}</span>
-              ))}
+      <p className="ajuda">Total da lista inteira em cada mercado. Os que têm todos os itens aparecem primeiro, do mais barato ao mais caro. Toque num mercado para ver a lista.</p>
+      {totais.map((t) => {
+        const aberto = abertos.has(t.mercado);
+        return (
+          <div className={`cartao${t === melhor && t.faltam.length === 0 ? " destaque" : ""}`} key={t.mercado}>
+            <div className="linha-mercado clicavel" onClick={() => alternar(t.mercado)} role="button" aria-expanded={aberto}>
+              <span><ChipMercado id={t.mercado} /> <span className="seta">{aberto ? "▾" : "▸"}</span></span>
+              <span className="total-medio">{eur(t.total)}</span>
             </div>
-          )}
-        </div>
-      ))}
+            {t.faltam.length === 0 ? <div className="ajuda">Tem todos os itens da lista ({t.linhas.length}).</div> : (
+              <div className="ajuda">{t.linhas.length} itens com preço · faltam {t.faltam.length}</div>
+            )}
+            {aberto && (
+              <>
+                <ul className="itens" style={{ marginTop: 10 }}>
+                  {t.linhas.map(({ item, o }) => (
+                    <li className="item clicavel" key={item.id} onClick={() => onAbrir(item)}>
+                      <span className="nome">{item.nome}{item.quantidade > 1 && ` ×${item.quantidade}`}
+                        <small>{o.produto.nome} · {descrEmb(o.produto)}{o.correcao ? " · preço da loja" : ""}{o.produto.manual ? " · anotado na loja" : ""}</small></span>
+                      <b>{eur(o.preco * item.quantidade)}</b>
+                    </li>
+                  ))}
+                </ul>
+                {t.faltam.length > 0 && (
+                  <>
+                    <p className="ajuda" style={{ margin: "10px 4px 6px" }}>Sem preço neste mercado (toque para anotar um preço visto na loja):</p>
+                    <ul className="itens">
+                      {t.faltam.map((i) => (
+                        <li className="item clicavel" key={i.id} onClick={() => onAbrir(i)}>
+                          <span className="nome">{i.nome}{i.mercado && i.mercado !== t.mercado && <small>fixado noutro mercado</small>}</span>
+                        </li>
+                      ))}
+                    </ul>
+                  </>
+                )}
+              </>
+            )}
+          </div>
+        );
+      })}
     </>
   );
 }
