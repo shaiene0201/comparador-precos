@@ -18,8 +18,11 @@ from equivalencia import ITENS, Classificacao, Embalagem, classificar, ler_embal
 
 PARAGEM = {"de", "do", "da", "dos", "das", "em", "com", "para", "pra", "e", "a", "o", "tipo", "ou", "no", "na", "light"}
 MARCA_PROPRIA = {"continente": ("continente", "e leclerc"), "pingodoce": ("pingo doce",),
-                 "auchan": ("auchan",), "mercadona": ("hacendado", "deliplus", "bosque verde", "compy"),
-                 "lidl": ("lidl", "milbona", "solevita", "freeway", "w5", "cien")}
+                 "auchan": ("auchan", "pouce", "polegar", "mmm"),
+                 "mercadona": ("hacendado", "deliplus", "bosque verde", "compy"),
+                 "lidl": ("lidl", "milbona", "solevita", "freeway", "w5", "cien", "deluxe", "pilos", "chef select",
+                          "crownfield", "golden sun", "alesto", "combino", "vitasia", "baresa", "italiamo", "dulcita",
+                          "favorina", "bellarom", "cachet", "fin carre", "realvalle", "lord nelson", "oaklands")}
 
 # chave do termo -> chave da regra propria em equivalencia.ITENS
 REGRA_PROPRIA = {
@@ -144,6 +147,12 @@ def _contem(conjunto: set[str], palavra: str) -> bool:
     return False
 
 
+def slug_produto(url: str) -> str:
+    """A parte do endereco com o nome do produto (no Auchan e no Lidl o fim do endereco e so um numero)."""
+    partes = [p for p in url.split("?")[0].rstrip("/").split("/") if "-" in p]
+    return partes[-1] if partes else url.rsplit("/", 1)[-1]
+
+
 def slug_serve(chave: str, nome: str, url: str) -> bool:
     """O endereco da pagina parece ser deste item? (para escolher que paginas ler)"""
     if chave in REGRA_PROPRIA:
@@ -153,7 +162,7 @@ def slug_serve(chave: str, nome: str, url: str) -> bool:
             return False
         return not any(t.strip() in ws for t in regra.exclui if " " not in t.strip())
     aj = ajuste_para(chave, nome)
-    ws = set(palavras(" ".join(re.split(r"[^a-z0-9]+", norm(url.rsplit("/", 1)[-1])))))
+    ws = set(palavras(" ".join(re.split(r"[^a-z0-9]+", norm(slug_produto(url))))))
     if not any(all(_contem(ws, p) for p in g) for g in aj.alternativas):
         return False
     return not any(_contem(ws, t) for t in aj.exclui)

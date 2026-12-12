@@ -48,8 +48,8 @@ TODOS_MERCADOS = {
     "auchan": "https://www.auchan.pt",
     "lidl": "https://www.lidl.pt",
 }
-# a recolha diaria so usa os mercados ja validados
-MERCADOS = {k: TODOS_MERCADOS[k] for k in ("continente", "pingodoce")}
+# mercados que a recolha diaria usa (Mercadona nao tem loja online em Portugal)
+MERCADOS = {k: TODOS_MERCADOS[k] for k in ("continente", "pingodoce", "auchan", "lidl")}
 # o teste pode correr noutros: MERCADOS_TESTE="auchan,lidl"
 MERCADOS_TESTE = {k: TODOS_MERCADOS[k] for k in os.environ.get("MERCADOS_TESTE", "continente,pingodoce").split(",") if k in TODOS_MERCADOS}
 
@@ -297,8 +297,97 @@ def extrair_generico(html: str) -> dict:
     return d
 
 
+def extrair_auchan(html: str) -> dict:
+    d = _base(html)
+    ld = d["_ld"]
+    of = ld.get("offers") or {}
+    if isinstance(of, list):
+        of = of[0] if of else {}
+    if of.get("price") not in (None, ""):
+        d["preco"], d["metodo"] = _numero(str(of["price"])), "auchan-json-ld"
+    if "OutOfStock" in str(of.get("availability", "")):
+        d["disponivel"] = False
+    if d["nome"]:
+        d["nome"] = d["nome"].strip().title().replace(" Uht ", " UHT ")
+    # o nome traz o tamanho ("LEITE AGROS UHT MEIO GORDO 1L"); a embalagem sai dai
+    m = re.search(r"(\d+\s*[xX]\s*)?\d+(?:[.,]\d+)?\s*(?:ml|cl|lt?|kg|gr?)\b", d["nome"], re.I)
+    if m:
+        d["embalagem"] = m.group(0)
+    m = re.search(r"/pt/(.+)/[^/]+/\d+\.html", str(ld.get("@id", "")))
+    if m:
+        d["categoria"] = " > ".join(x.replace("-", " ") for x in m.group(1).split("/")[1:])
+    m = re.search(r'auc-measures--price-per-unit">([^<]+)<', html)
+    if m:
+        d["preco_unidade"] = _texto(m.group(1)).replace(".", ",")
+    ini = html.find("auc-pdp__units")
+    if ini > 0:
+        m = re.search(r'strike-through value" content="([\d.]+)"', html[ini:ini + 6000])
+        if m:
+            d["preco_antes"] = float(m.group(1))
+    promo = []
+    m = re.search(r'auc-pdp__promo">(.*?)</div>', html, re.S)
+    if m and _texto(m.group(1)):
+        promo.append(_texto(m.group(1)))
+    validade = of.get("priceValidUntil")
+    if (promo or (d["preco_antes"] and d["preco"] and d["preco_antes"] > d["preco"])):
+        d["promocao"] = True
+        if validade:
+            a, mes, dia = str(validade)[:10].split("-")
+            promo.append(f"até {dia}/{mes}")
+    d["promo_texto"] = " · ".join(promo)
+    return d
+
+
+def extrair_lidl(html: str) -> dict:
+    d = _base(html)
+    ld = d["_ld"]
+    ini = html.find("buybox-one__price")
+    # os icones (svg) ocupam muito espaco; tira-os antes de procurar o preco
+    bloco = re.sub(r"<svg.*?</svg>", "", html[ini:ini + 40000], flags=re.S)[:8000] if ini > 0 else ""
+    m = re.search(r'ods-price__value"[^>]*>\s*([\d.,]+)\s*<', bloco)
+    if m:
+        d["preco"], d["metodo"] = _numero(m.group(1)), "lidl-html"
+    else:
+        of = ld.get("offers") or {}
+        if isinstance(of, list):
+            of = of[0] if of else {}
+        if of.get("price") not in (None, ""):
+            d["preco"], d["metodo"] = _numero(str(of["price"])), "json-ld"
+    m = re.search(r'heading__title"[^>]*>([^<]+)<', html)
+    if m:
+        d["nome"] = _texto(m.group(1))
+    m = re.search(r'heading__brand"[^>]*>([^<]+)<', html)
+    if m:
+        d["marca"] = _texto(m.group(1))
+    m = re.search(r'ods-price__footer".*?block-text"[^>]*>([^<]+)<', bloco, re.S)
+    if m:
+        d["embalagem"] = re.sub(r"^(cada\s+)?emb\.\s*", "", _texto(m.group(1)), flags=re.I)
+    m = re.search(r"(\d+\s*(?:L|kg|g|ml|un))\s*=\s*([\d.,]+)", _texto(bloco))
+    if m:
+        d["preco_unidade"] = f"{m.group(2)} €/{m.group(1).split()[-1]}"
+    m = re.search(r'ods-price__stroke-price"[^>]*>(.*?)</div>', bloco, re.S)
+    if m:
+        antes = _texto(m.group(1))
+        d["preco_antes"] = _numero(antes)
+        if "recomendado" in antes.lower():
+            d["promo_texto"] = f"PVP recomendado {d['preco_antes']:.2f} €".replace(".", ",") if d["preco_antes"] else ""
+        elif d["preco_antes"] and d["preco"] and d["preco_antes"] > d["preco"]:
+            d["promocao"], d["promo_texto"] = True, f"antes {antes}"
+    if "lidl-plus-hint" in bloco:   # preco com o cartao Lidl Plus (o equivalente ao cartao de fidelizacao)
+        desc = re.search(r'box-content-text-el"[^>]*>([^<]+)<', bloco)
+        d["promocao"] = True
+        d["promo_texto"] = "com Lidl Plus" + (f" {_texto(desc.group(1))}" if desc else "")
+    m = re.search(r'class="[^"]*ribbon[^"]*"[^>]*>([^<]{3,60})<', bloco)
+    if m and re.search(r"\d|%|promo", m.group(1), re.I):
+        d["promocao"] = True
+        d["promo_texto"] = " · ".join(x for x in (d["promo_texto"], _texto(m.group(1))) if x)
+    if isinstance(d.get("ean"), str) and d["ean"].startswith("["):
+        d["ean"] = re.sub(r"[^\d]", "", d["ean"])[:13]
+    return d
+
+
 EXTRATORES = {"continente": extrair_continente, "pingodoce": extrair_pingodoce,
-              "auchan": extrair_generico, "lidl": extrair_generico}
+              "auchan": extrair_auchan, "lidl": extrair_lidl}
 
 
 def testar_mercado(cliente: Cliente, nome: str, base: str, pasta_html: Path) -> ResumoMercado:
