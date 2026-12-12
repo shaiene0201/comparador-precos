@@ -15,12 +15,12 @@ jobs:
     timeout-minutes: 350
     env:
       SUPABASE_DB_URL: ${{ secrets.SUPABASE_DB_URL }}
-      # valores pensados para caber nos 2000 minutos gratis/mes de um repositorio privado
-      ORCAMENTO_MIN: "320"
+      # repositorio publico: minutos ilimitados; 4 mercados (Continente, Pingo Doce, Auchan, Lidl)
+      ORCAMENTO_MIN: "330"
       PAUSA_SEGUNDOS: "2"
       PAGINAS_DESCOBERTA: "25"
-      MELHORES_POR_MERCADO: "3"
-      DIAS_REDESCOBERTA: "14"
+      MELHORES_POR_MERCADO: "5"
+      DIAS_REDESCOBERTA: "7"
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-python@v6
