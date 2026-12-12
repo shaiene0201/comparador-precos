@@ -56,7 +56,9 @@ AJUSTES: dict[str, Ajuste] = {
     "douradinhos / peixe panado": Ajuste([["douradinho"], ["peixe", "panado"], ["pescada", "panada"]]),
     "linguica / chourico": Ajuste([["linguica"], ["chourico"]], exclui=["sopa", "pao", "pizza"]),
     "atum em lata": Ajuste([["atum"]], exclui=["pate", "salada", "pizza", "sandes", "sushi", "gato"]),
-    "acucar branco": Ajuste([["acucar", "branco"], ["acucar"]], exclui=["zero", "mascavado", "amarelo", "cubo", "saqueta", "po", "baunilha", "sem", "bolo", "algodao"]),
+    "acucar branco": Ajuste([["acucar", "branco"], ["acucar", "granulado"], ["acucar", "refinado"], ["acucar", "fino"]],
+                            exclui=["zero", "mascavado", "moreno", "amarelo", "coco", "cana",
+                                    "po", "baunilha", "sem", "bolo", "algodao", "biologico", "bio"]),
     "sal fino": Ajuste([["sal", "fino"], ["sal", "mesa"]], exclui=["grosso", "maquina", "loica", "banho", "chips", "batata"]),
     "oleo alimentar": Ajuste([["oleo", "alimentar"], ["oleo", "girassol"], ["oleo", "vegetal"]], exclui=["bebe", "corpo", "motor", "spray", "massagem"]),
     "molho / polpa de tomate": Ajuste([["polpa", "tomate"], ["molho", "tomate"], ["tomate", "triturado"]], exclui=["ketchup"]),
@@ -123,9 +125,81 @@ def ajuste_para(chave: str, nome: str) -> Ajuste:
     if chave in AJUSTES:
         return AJUSTES[chave]
     base = _sem_parenteses(nome)
-    alternativas = [palavras(parte) for parte in base.split("/")]
-    alternativas = [a for a in alternativas if a]
+    alternativas = []
+    for parte in base.split("/"):
+        for variante in variantes_idioma(parte):
+            ws = palavras(variante)
+            if ws and ws not in alternativas:
+                alternativas.append(ws)
     return Ajuste(alternativas or [palavras(nome)], light="light" in norm(nome))
+
+
+# Portugues do Brasil -> como os mercados de Portugal escrevem.
+# O nome original continua a valer; isto so ACRESCENTA a forma portuguesa.
+# Para acrescentar uma palavra nova: "como se escreve na lista": ["como aparece no site", ...]
+VARIANTES_IDIOMA = {
+    "creme de leite": ["natas"],
+    "carne moida": ["carne picada"],
+    "presunto": ["fiambre"],
+    "suco": ["sumo"],
+    "sorvete": ["gelado"],
+    "picole": ["gelado"],
+    "abacaxi": ["ananas"],
+    "geleia": ["doce", "compota"],
+    "requeijao": ["queijo creme", "queijo barrar"],
+    "biscoito": ["bolacha"],
+    "torrada": ["tosta"],
+    "mascavo": ["mascavado"],
+    "mussarela": ["mozzarella"],
+    "catchup": ["ketchup"],
+    "leite desnatado": ["leite magro"],
+    "leite semidesnatado": ["leite meio gordo"],
+    "desnatado": ["magro"],
+    "extrato de tomate": ["concentrado de tomate"],
+    "file": ["filete", "bife"],
+    "costela": ["entrecosto"],
+    "bisteca": ["costeleta"],
+    "pao frances": ["papo seco", "carcaca"],
+    "salgadinho": ["aperitivo", "snack"],
+    "chiclete": ["pastilha elastica"],
+    "abobrinha": ["curgete"],
+    "pimentao": ["pimento"],
+    "cebolinha": ["cebolinho"],
+    "alho poro": ["alho frances"],
+    "repolho": ["couve"],
+    "vagem": ["feijao verde"],
+    "grao de bico": ["grao"],
+    "aipim": ["mandioca"],
+    "macaxeira": ["mandioca"],
+    "mexerica": ["tangerina"],
+    "creme dental": ["pasta de dentes", "dentifrico"],
+    "fio dental": ["fio dentario"],
+    "absorvente": ["penso higienico"],
+    "desodorante": ["desodorizante"],
+    "xampu": ["champo"],
+    "amaciante": ["amaciador"],
+    "agua sanitaria": ["lixivia"],
+    "sabao em po": ["detergente roupa po"],
+    "sabao liquido": ["detergente roupa liquido"],
+    "detergente de louca": ["detergente loica"],
+    "louca": ["loica"],
+    "papel toalha": ["rolo cozinha"],
+    "esponja de aco": ["palha de aco"],
+    "geladeira": ["frigorifico"],
+}
+
+
+def variantes_idioma(texto: str) -> list[str]:
+    """O texto original mais as versoes com as palavras do Brasil trocadas pelas de Portugal."""
+    base = " " + norm(texto) + " "
+    saida = [base]
+    for br, pts in sorted(VARIANTES_IDIOMA.items(), key=lambda kv: -len(kv[0])):
+        novas = []
+        for t in saida:
+            if f" {br} " in t:
+                novas += [t.replace(f" {br} ", f" {pt} ") for pt in pts]
+        saida += [n for n in novas if n not in saida]
+    return [t.strip() for t in saida]
 
 
 # como as pessoas escrevem na lista -> como os sites escrevem no nome do produto
@@ -142,6 +216,9 @@ SINONIMOS = {
     "macarrao": ["massa", "esparguete", "macarrao"],
     "mussarela": ["mozzarella", "mozarela", "mussarela"],
     "requeijao": ["requeijao", "queijo creme", "barrar"],
+    # "branco" no acucar: os sites escrevem muitas vezes so "granulado" ou "refinado"
+    "branco": ["branco", "granulado", "refinado"],
+    "mascavo": ["mascavado", "mascavo"],
 }
 
 
