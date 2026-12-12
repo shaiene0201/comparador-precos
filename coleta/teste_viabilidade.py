@@ -39,13 +39,19 @@ USER_AGENT = os.environ.get(
     "ComparadorPrecosFamilia/0.1 (teste de viabilidade, uso pessoal)",
 )
 PAUSA_SEGUNDOS = float(os.environ.get("PAUSA_SEGUNDOS", "3"))
-MAX_SITEMAPS_POR_MERCADO = int(os.environ.get("MAX_SITEMAPS", "15"))
+MAX_SITEMAPS_POR_MERCADO = int(os.environ.get("MAX_SITEMAPS", "30"))
 SAIDA = Path(os.environ.get("SAIDA", "saida"))
 
-MERCADOS = {
+TODOS_MERCADOS = {
     "continente": "https://www.continente.pt",
     "pingodoce": "https://www.pingodoce.pt",
+    "auchan": "https://www.auchan.pt",
+    "lidl": "https://www.lidl.pt",
 }
+# a recolha diaria so usa os mercados ja validados
+MERCADOS = {k: TODOS_MERCADOS[k] for k in ("continente", "pingodoce")}
+# o teste pode correr noutros: MERCADOS_TESTE="auchan,lidl"
+MERCADOS_TESTE = {k: TODOS_MERCADOS[k] for k in os.environ.get("MERCADOS_TESTE", "continente,pingodoce").split(",") if k in TODOS_MERCADOS}
 
 # Cada entrada: (nome legivel, palavras que TEM de aparecer no URL, palavras proibidas)
 PRODUTOS_ALVO = [
@@ -80,6 +86,7 @@ class Resultado:
     promo_texto: str = ""
     categoria: str = ""
     marca: str = ""
+    ean: str = ""
     metodo_extracao: str = ""
     erro: str = ""
 
@@ -174,7 +181,12 @@ def _json_ld(html: str) -> dict:
 def _base(html: str) -> dict:
     ld = _json_ld(html)
     marca = ld.get("brand", {})
+    ean = str(ld.get("gtin13") or ld.get("gtin") or ld.get("gtin8") or ld.get("gtin14") or "")
+    if not ean:
+        m = re.search(r'"(?:ean|gtin13|gtin|barcode)"\s*:\s*"?(\d{8,14})', html, re.I)
+        ean = m.group(1) if m else ""
     return {
+        "ean": ean,
         "nome": ld.get("name", ""), "marca": marca.get("name", "") if isinstance(marca, dict) else str(marca),
         "preco": None, "preco_antes": None, "preco_unidade": "", "embalagem": "",
         "promocao": False, "promo_texto": "", "categoria": "", "metodo": "", "disponivel": True, "_ld": ld,
@@ -255,7 +267,38 @@ def extrair_pingodoce(html: str) -> dict:
     return d
 
 
-EXTRATORES = {"continente": extrair_continente, "pingodoce": extrair_pingodoce}
+def extrair_generico(html: str) -> dict:
+    """Para mercados ainda sem extrator proprio (teste): JSON-LD, meta tags e, por ultimo, texto."""
+    d = _base(html)
+    ld = d["_ld"]
+    of = ld.get("offers") or {}
+    if isinstance(of, list):
+        of = of[0] if of else {}
+    if of.get("price") not in (None, ""):
+        d["preco"], d["metodo"] = _numero(str(of["price"])), "json-ld"
+        if "OutOfStock" in str(of.get("availability", "")):
+            d["disponivel"] = False
+    if d["preco"] is None:
+        m = re.search(r'(?:itemprop|property)="(?:price|product:price:amount)"[^>]*content="([^"]+)"', html, re.I)
+        if m:
+            d["preco"], d["metodo"] = _numero(m.group(1)), "meta"
+    if d["preco"] is None:
+        m = re.search(r'"price"\s*:\s*"?(\d+[.,]\d{2})', html)
+        if m:
+            d["preco"], d["metodo"] = _numero(m.group(1)), "json-na-pagina"
+    if not d["nome"]:
+        m = re.search(r'<meta[^>]+property="og:title"[^>]+content="([^"]+)"', html, re.I) or re.search(r"<title>(.*?)</title>", html, re.S | re.I)
+        d["nome"] = _texto(m.group(1)).split("|")[0].strip() if m else ""
+    m = re.search(r"(\d+[.,]\d{2})\s*(?:&nbsp;|\xa0|\s)?€\s*/\s*(L|Lt|Kg|kg|un|Un)\b", html)
+    if m:
+        d["preco_unidade"] = f"{m.group(1)} €/{m.group(2)}"
+    baixo = html.lower()
+    d["promocao"] = bool(re.search(r'class="[^"]*(?:strike|was-price|old-price|price--old|m-price__rrp)', baixo))
+    return d
+
+
+EXTRATORES = {"continente": extrair_continente, "pingodoce": extrair_pingodoce,
+              "auchan": extrair_generico, "lidl": extrair_generico}
 
 
 def testar_mercado(cliente: Cliente, nome: str, base: str, pasta_html: Path) -> ResumoMercado:
@@ -338,7 +381,7 @@ def testar_mercado(cliente: Cliente, nome: str, base: str, pasta_html: Path) -> 
             resumo.nota = f"Bloqueio em pagina de produto ({resp.status_code}). Parei este mercado sem tentar contornar."
             break
         d = EXTRATORES[nome](resp.text)
-        for campo in ("nome", "preco", "preco_unidade", "embalagem", "preco_antes", "promocao", "promo_texto", "categoria", "marca"):
+        for campo in ("nome", "preco", "preco_unidade", "embalagem", "preco_antes", "promocao", "promo_texto", "categoria", "marca", "ean"):
             setattr(r, campo, d[campo])
         r.metodo_extracao = d["metodo"]
         if not d["disponivel"]:
@@ -368,14 +411,16 @@ def escrever_relatorio(resumos: list[ResumoMercado]) -> str:
         ]
         if r.nota:
             linhas.append(f"- Nota: {r.nota}")
-        linhas += ["", "| Alvo | Nome na pagina | Marca | Embalagem | Preco | Por unidade | Promo | Categoria | Metodo / erro |",
+        com_ean = sum(1 for x in r.resultados if x.ean)
+        linhas.append(f"- Codigo de barras (EAN) visivel em {com_ean} de {sum(1 for x in r.resultados if x.estado_http == 200)} paginas")
+        linhas += ["", "| Alvo | Nome na pagina | Marca | Embalagem | Preco | Por unidade | Promo | EAN | Metodo / erro |",
                    "|---|---|---|---|---|---|---|---|---|"]
         for x in r.resultados:
             promo = (f"sim ({x.promo_texto})" if x.promo_texto else "sim") if x.promocao else (x.promo_texto or "nao")
             linhas.append(
                 f"| {x.produto_alvo} | {x.nome[:45]} | {x.marca} | {x.embalagem} | "
                 f"{'' if x.preco is None else f'{x.preco:.2f} €'} | {x.preco_unidade} | "
-                f"{promo} | {x.categoria[:50]} | {x.metodo_extracao or x.erro} |"
+                f"{promo} | {x.ean} | {x.metodo_extracao or x.erro} |"
             )
         linhas.append("")
     return "\n".join(linhas)
@@ -388,7 +433,7 @@ def main() -> int:
     cliente = Cliente()
 
     resumos = []
-    for nome, base in MERCADOS.items():
+    for nome, base in MERCADOS_TESTE.items():
         try:
             resumos.append(testar_mercado(cliente, nome, base, pasta_html))
         except Exception as e:  # um mercado nunca derruba o outro
