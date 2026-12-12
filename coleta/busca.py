@@ -118,9 +118,30 @@ def ajuste_para(chave: str, nome: str) -> Ajuste:
     return Ajuste(alternativas or [palavras(nome)], light="light" in norm(nome))
 
 
+# como as pessoas escrevem na lista -> como os sites escrevem no nome do produto
+SINONIMOS = {
+    "lata": ["lata", "cozido", "conserva", "enlatado"],
+    "enlatado": ["lata", "cozido", "conserva", "enlatado"],
+    "conserva": ["lata", "cozido", "conserva"],
+    "caixinha": ["caixinha", "pack", "uht", "brik"],
+    "garrafa": ["garrafa", "pet"],
+    "congelado": ["congelad", "ultracongelad"],
+    "integral": ["integral", "gordo"],
+    "moida": ["moida", "picada"],
+    "moido": ["moido", "picado"],
+    "macarrao": ["massa", "esparguete", "macarrao"],
+    "mussarela": ["mozzarella", "mozarela", "mussarela"],
+    "requeijao": ["requeijao", "queijo creme", "barrar"],
+}
+
+
 def _contem(conjunto: set[str], palavra: str) -> bool:
     # prefixo, para aguentar "porco" -> "porcoes", "fatia" -> "fatiado", "pequen" -> "pequena"
-    return any(w == palavra or w.startswith(palavra) for w in conjunto)
+    for alvo in SINONIMOS.get(palavra, [palavra]):
+        partes = alvo.split()
+        if all(any(w == p or w.startswith(p) for w in conjunto) for p in partes):
+            return True
+    return False
 
 
 def slug_serve(chave: str, nome: str, url: str) -> bool:

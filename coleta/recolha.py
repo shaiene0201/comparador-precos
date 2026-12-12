@@ -37,6 +37,9 @@ MELHORES_POR_MERCADO = int(os.environ.get("MELHORES_POR_MERCADO", "5"))  # atual
 DIAS_REDESCOBERTA = int(os.environ.get("DIAS_REDESCOBERTA", "7"))
 INICIO = time.time()
 
+# no GitHub Actions o Python guarda as mensagens e so as mostra no fim; assim aparecem na hora
+sys.stdout.reconfigure(line_buffering=True)
+
 
 def tempo_acabou() -> bool:
     return (time.time() - INICIO) / 60 > ORCAMENTO_MIN
@@ -141,8 +144,9 @@ def gravar_produto(db, mercado: str, url: str, d: dict) -> int:
 
 def reclassificar(db, termo: dict) -> int:
     """Volta a classificar todos os produtos ja ligados ao termo; devolve quantos entram."""
+    # os precos anotados a mao na loja nunca sao reclassificados nem relidos
     prods = db.execute("""select p.* from produtos p join termo_produto tp on tp.produto_id = p.id
-                          where tp.termo_id = %s""", (termo["id"],)).fetchall()
+                          where tp.termo_id = %s and not p.manual""", (termo["id"],)).fetchall()
     res = classificar_termo(termo["chave"], termo["nome"], prods)
     for pid, r in res.items():
         db.execute("""update termo_produto set entra = %s, certeza = %s, motivo = %s, seccao = %s
@@ -185,11 +189,11 @@ def refrescar(db, mercados: dict[str, Mercado], termo: dict) -> None:
           select p.*, row_number() over (partition by p.mercado
                    order by p.preco / nullif(p.unidades * p.qtd_unidade, 0) nulls last) as pos
           from produtos p join termo_produto tp on tp.produto_id = p.id
-          where tp.termo_id = %(t)s and tp.entra)
+          where tp.termo_id = %(t)s and tp.entra and not p.manual)
         select * from ord where pos <= %(k)s
         union
         select p.*, 0 from produtos p join escolhas e on e.produto_id = p.id
-        where e.termo_id = %(t)s and e.tipo = 'fixar'""",
+        where e.termo_id = %(t)s and e.tipo = 'fixar' and not p.manual""",
         {"t": termo["id"], "k": MELHORES_POR_MERCADO}).fetchall()
     for p in prods:
         if tempo_acabou():
@@ -208,8 +212,9 @@ def refrescar(db, mercados: dict[str, Mercado], termo: dict) -> None:
 
 
 def processar(db, mercados, termo: dict) -> None:
-    velho = termo["descoberto_em"] is None or \
-        (agora() - termo["descoberto_em"]).days >= DIAS_REDESCOBERTA
+    dias = (agora() - termo["descoberto_em"]).days if termo["descoberto_em"] else None
+    # itens sem resultados voltam a ser procurados ao fim de 2 dias (as regras podem ter melhorado)
+    velho = dias is None or dias >= DIAS_REDESCOBERTA or (termo["estado"] == "sem_resultados" and dias >= 2)
     try:
         if termo["estado"] == "pendente" or velho:
             descobrir(db, mercados, termo)
