@@ -20,7 +20,7 @@ export type Produto = {
 type TP = { termo_id: number; produto_id: number; entra: boolean; certeza: string; motivo: string; seccao: string; produto: Produto };
 type Termo = { id: number; nome: string; estado: string; descoberto_em: string | null; nota: string };
 type Escolha = { termo_id: number; produto_id: number; tipo: "excluir" | "fixar" };
-type Correcao = { id: number; produto_id: number; preco: number; preco_site: number | null; user_id: string; criado_em: string };
+type Correcao = { id: number; produto_id: number; preco: number; preco_site: number | null; user_id: string; criado_em: string; visto_em?: string };
 type Pedido = { id: number; estado: string; total: number; feitos: number; nota: string; criado_em: string };
 
 export type Opcao = {
@@ -53,6 +53,8 @@ const descrEmb = (p: Produto) => {
   const q = `${Number(p.qtd_unidade)}`.replace(".", ",");
   return p.unidades > 1 ? `${p.unidades} x ${q} ${p.medida}` : `${q} ${p.medida}`;
 };
+const hojeISO = () => { const d = new Date(); return new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 10); };
+const ddmm = (iso: string) => { const [, m, d] = iso.slice(0, 10).split("-"); return `${d}/${m}`; };
 const haQuanto = (iso: string | null) => {
   if (!iso) return "";
   const h = (Date.now() - new Date(iso).getTime()) / 3_600_000;
@@ -184,14 +186,17 @@ export function usePrecos(listaId: string | null, itens: Item[], onErro: (m: str
 }
 
 /** A opcao usada nos totais: a fixada; senao a mais barata por medida que nao seja pack (os packs ficam como dica). */
-export function escolher(info: InfoItem | undefined, mercado: string | null): Opcao | null {
+export type Ordem = "medida" | "embalagem";
+
+export function escolher(info: InfoItem | undefined, mercado: string | null, ordem: Ordem = "medida"): Opcao | null {
   if (!info) return null;
   const validas = info.opcoes.filter((o) => (!mercado || o.produto.mercado === mercado) && VALE_PARA_VILA_REAL.has(o.produto.mercado));
   const fixada = validas.find((o) => o.fixado);
   if (fixada) return fixada;
   // ovos pequenos (S) so entram nos totais se forem a unica opcao; packs ficam como dica
-  const normais = validas.filter((o) => o.seccao !== "pack" && o.seccao !== "S" && o.seccao !== "S/M");
-  return normais[0] ?? validas.find((o) => o.seccao !== "pack") ?? validas[0] ?? null;
+  const ordenadas = ordem === "embalagem" ? [...validas].sort((a, b) => a.preco - b.preco) : validas;
+  const normais = ordenadas.filter((o) => o.seccao !== "pack" && o.seccao !== "S" && o.seccao !== "S/M");
+  return normais[0] ?? ordenadas.find((o) => o.seccao !== "pack") ?? ordenadas[0] ?? null;
 }
 
 // ================================================================ visoes
@@ -205,6 +210,10 @@ export function PainelPrecos(props: {
   const { itens, listaId } = props;
   const { infoPorTermo, pedido, setPedido, recarregar, nomes } = usePrecos(listaId, itens, props.onErro);
   const [visao, setVisao] = useState<Visao>("item");
+  const [ordem, setOrdemEstado] = useState<Ordem>(() => {
+    try { return localStorage.getItem("ordemPrecos") === "embalagem" ? "embalagem" : "medida"; } catch { return "medida"; }
+  });
+  const setOrdem = (o: Ordem) => { setOrdemEstado(o); try { localStorage.setItem("ordemPrecos", o); } catch { /* ignora */ } };
   const [aberto, setAberto] = useState<Item | null>(null);
   const porComprar = itens.filter((i) => !i.comprado);
 
@@ -229,7 +238,7 @@ export function PainelPrecos(props: {
     if (!info?.termo || info.termo.estado === "pendente") return <span className="preco-linha suave">A procurar preços…</span>;
     if (info.termo.estado === "sem_resultados") return <span className="preco-linha suave">Nenhum produto equivalente encontrado</span>;
     if (info.termo.estado === "erro") return <span className="preco-linha suave">Erro ao procurar (tenta de novo à noite)</span>;
-    const o = escolher(info, item.mercado);
+    const o = escolher(info, item.mercado, ordem);
     if (!o) return <span className="preco-linha suave">{item.mercado ? `Sem preço no ${nomeMercado(item.mercado)}` : "Sem preços disponíveis"}</span>;
     return (
       <span className="preco-linha">
@@ -250,21 +259,27 @@ export function PainelPrecos(props: {
           <button className={visao === "rota" ? "ativo" : ""} onClick={() => setVisao("rota")}>Rota mais barata</button>
           <button className={visao === "mercado" ? "ativo" : ""} onClick={() => setVisao("mercado")}>Um mercado só</button>
         </div>
+        <div className="linha-controlos">
+        <div className="segmentos pequeno" role="tablist" aria-label="Comparar por">
+          <button className={ordem === "medida" ? "ativo" : ""} onClick={() => setOrdem("medida")}>Mais barato por L/kg</button>
+          <button className={ordem === "embalagem" ? "ativo" : ""} onClick={() => setOrdem("embalagem")}>Embalagem mais barata</button>
+        </div>
         <button className="btn secundario atualizar" onClick={atualizarAgora} disabled={!!aCorrer || porComprar.length === 0}>
           {aCorrer ? `A atualizar ${pedido!.feitos}/${pedido!.total || "…"}` : "↻ Atualizar agora"}
         </button>
+        </div>
       </div>
       {pedido?.estado === "erro" && pedido.nota && Date.now() - new Date(pedido.criado_em).getTime() < 6 * 3_600_000 && (
         <div className="erro">A última atualização falhou: {pedido.nota}</div>
       )}
 
       {visao === "item" && props.renderLista(resumo, setAberto)}
-      {visao === "rota" && <VisaoRota itens={porComprar} infoPorTermo={infoPorTermo} onAbrir={setAberto} />}
-      {visao === "mercado" && <VisaoMercado itens={porComprar} infoPorTermo={infoPorTermo} onAbrir={setAberto} />}
+      {visao === "rota" && <VisaoRota itens={porComprar} infoPorTermo={infoPorTermo} onAbrir={setAberto} ordem={ordem} />}
+      {visao === "mercado" && <VisaoMercado itens={porComprar} infoPorTermo={infoPorTermo} onAbrir={setAberto} ordem={ordem} />}
 
       {aberto && (
         <DetalheItem
-          item={aberto} listaId={listaId} nomes={nomes}
+          item={aberto} listaId={listaId} nomes={nomes} ordem={ordem} setOrdem={setOrdem}
           info={aberto.termo_id != null ? infoPorTermo.get(aberto.termo_id) : undefined}
           onFechar={() => setAberto(null)} onMudou={recarregar} onErro={props.onErro}
         />
@@ -273,19 +288,19 @@ export function PainelPrecos(props: {
   );
 }
 
-function VisaoRota({ itens, infoPorTermo, onAbrir }: { itens: Item[]; infoPorTermo: Map<number, InfoItem>; onAbrir: (i: Item) => void }) {
+function VisaoRota({ itens, infoPorTermo, onAbrir, ordem }: { itens: Item[]; infoPorTermo: Map<number, InfoItem>; onAbrir: (i: Item) => void; ordem: Ordem }) {
   const porMercado = new Map<string, { item: Item; o: Opcao }[]>();
   const semPreco: Item[] = [];
   for (const item of itens) {
-    const o = escolher(item.termo_id != null ? infoPorTermo.get(item.termo_id) : undefined, item.mercado);
+    const o = escolher(item.termo_id != null ? infoPorTermo.get(item.termo_id) : undefined, item.mercado, ordem);
     if (!o) { semPreco.push(item); continue; }
     const m = o.produto.mercado;
     porMercado.set(m, [...(porMercado.get(m) ?? []), { item, o }]);
   }
   const totalRota = [...porMercado.values()].flat().reduce((s, x) => s + x.o.preco * x.item.quantidade, 0);
-  const totais = totaisPorMercado(itens, infoPorTermo);
+  const totais = totaisPorMercado(itens, infoPorTermo, ordem);
   const completo = totais.find((t) => t.faltam.length === 0);
-  const ordem = [...porMercado.entries()].sort((a, b) => b[1].length - a[1].length);
+  const grupos = [...porMercado.entries()].sort((a, b) => b[1].length - a[1].length);
 
   if (itens.length === 0) return <div className="vazio">Nada por comprar.</div>;
   return (
@@ -298,7 +313,7 @@ function VisaoRota({ itens, infoPorTermo, onAbrir }: { itens: Item[]; infoPorTer
         )}
         {!completo && <div className="ajuda">Nenhum mercado tem a lista toda, por isso não dá para calcular a poupança face a um só.</div>}
       </div>
-      {ordem.map(([m, linhas]) => (
+      {grupos.map(([m, linhas]) => (
         <section className="secao" key={m}>
           <h2><ChipMercado id={m} /> <span>{eur(linhas.reduce((s, x) => s + x.o.preco * x.item.quantidade, 0))}</span></h2>
           <ul className="itens">
@@ -322,14 +337,14 @@ function VisaoRota({ itens, infoPorTermo, onAbrir }: { itens: Item[]; infoPorTer
   );
 }
 
-function totaisPorMercado(itens: Item[], infoPorTermo: Map<number, InfoItem>) {
+function totaisPorMercado(itens: Item[], infoPorTermo: Map<number, InfoItem>, ordem: Ordem) {
   return MERCADOS.filter((m) => VALE_PARA_VILA_REAL.has(m.id)).map((m) => {
     let total = 0;
     const faltam: Item[] = [];
     let algum = false;
     for (const item of itens) {
       if (item.mercado && item.mercado !== m.id) { faltam.push(item); continue; }
-      const o = escolher(item.termo_id != null ? infoPorTermo.get(item.termo_id) : undefined, m.id);
+      const o = escolher(item.termo_id != null ? infoPorTermo.get(item.termo_id) : undefined, m.id, ordem);
       if (!o) { faltam.push(item); continue; }
       algum = true;
       total += o.preco * item.quantidade;
@@ -338,8 +353,8 @@ function totaisPorMercado(itens: Item[], infoPorTermo: Map<number, InfoItem>) {
   }).filter((t) => t.algum).sort((a, b) => a.faltam.length - b.faltam.length || a.total - b.total);
 }
 
-function VisaoMercado({ itens, infoPorTermo, onAbrir }: { itens: Item[]; infoPorTermo: Map<number, InfoItem>; onAbrir: (i: Item) => void }) {
-  const totais = totaisPorMercado(itens, infoPorTermo);
+function VisaoMercado({ itens, infoPorTermo, onAbrir, ordem }: { itens: Item[]; infoPorTermo: Map<number, InfoItem>; onAbrir: (i: Item) => void; ordem: Ordem }) {
+  const totais = totaisPorMercado(itens, infoPorTermo, ordem);
   if (itens.length === 0) return <div className="vazio">Nada por comprar.</div>;
   if (totais.length === 0) return <div className="vazio">Ainda não há preços para estes itens.</div>;
   const melhor = totais[0];
@@ -369,15 +384,12 @@ function VisaoMercado({ itens, infoPorTermo, onAbrir }: { itens: Item[]; infoPor
 
 function DetalheItem(props: {
   item: Item; info: InfoItem | undefined; listaId: string; nomes: Map<string, string>;
+  ordem: Ordem; setOrdem: (o: Ordem) => void;
   onFechar: () => void; onMudou: () => void; onErro: (m: string) => void;
 }) {
-  const { item, info } = props;
+  const { item, info, ordem, setOrdem } = props;
   const [corrigir, setCorrigir] = useState<Opcao | null>(null);
   const [anotar, setAnotar] = useState(false);
-  const [ordem, setOrdemEstado] = useState<"medida" | "embalagem">(() => {
-    try { return localStorage.getItem("ordemPrecos") === "embalagem" ? "embalagem" : "medida"; } catch { return "medida"; }
-  });
-  const setOrdem = (o: "medida" | "embalagem") => { setOrdemEstado(o); try { localStorage.setItem("ordemPrecos", o); } catch { /* ignora */ } };
   const opcoes = (info?.opcoes ?? []).filter((o) => !item.mercado || o.produto.mercado === item.mercado);
   const seccoes = [...new Set(opcoes.map((o) => o.seccao))].sort((a, b) => ORDEM_SECCOES.indexOf(a) - ORDEM_SECCOES.indexOf(b));
   const melhorGeral = opcoes.find((o) => o.porMedida != null);
@@ -484,7 +496,7 @@ function DetalheItem(props: {
                           </div>
                           {o.produto.manual && (
                             <div className="opcao-loja">
-                              Anotado na loja {o.produto.preco_em ? new Date(o.produto.preco_em).toLocaleDateString("pt-PT", { day: "2-digit", month: "2-digit" }) : ""}
+                              Visto na loja em {o.produto.preco_em ? ddmm(o.produto.preco_em) : "?"}
                               {o.produto.criado_por && props.nomes.get(o.produto.criado_por) ? ` por ${props.nomes.get(o.produto.criado_por)}` : ""}
                               {o.produto.preco_em && Date.now() - new Date(o.produto.preco_em).getTime() > 60 * 86_400_000 && " · preço com mais de 2 meses"}
                               {" · "}<a onClick={() => apagarManual(o.produto.id)}>apagar</a>
@@ -492,7 +504,7 @@ function DetalheItem(props: {
                           )}
                           {o.correcao && (
                             <div className="opcao-loja">
-                              Visto na loja em {new Date(o.correcao.criado_em).toLocaleDateString("pt-PT", { day: "2-digit", month: "2-digit" })}
+                              Visto na loja em {ddmm(o.correcao.visto_em ?? o.correcao.criado_em)}
                               {props.nomes.get(o.correcao.user_id) ? ` por ${props.nomes.get(o.correcao.user_id)}` : ""}
                               {" · "}<a onClick={() => desfazerCorrecao(o.correcao!)}>desfazer</a>
                             </div>
@@ -539,13 +551,14 @@ function DetalheItem(props: {
 function CorrigirPreco(props: { opcao: Opcao; onFechar: () => void; onGravado: () => void; onErro: (m: string) => void }) {
   const p = props.opcao.produto;
   const [texto, setTexto] = useState("");
+  const [visto, setVisto] = useState(hojeISO());
   const gravar = async (e: React.FormEvent) => {
     e.preventDefault();
     const v = Number(texto.replace(",", ".").replace(/[^\d.]/g, ""));
     if (!v || v <= 0 || v > 999) { props.onErro("Esse preço não parece válido."); return; }
     if (p.preco && Math.abs(v / Number(p.preco) - 1) > 0.5 &&
       !window.confirm(`${eur(v)} é muito diferente do preço do site (${eur(p.preco)}). Confirma que é o preço da embalagem inteira?`)) return;
-    const { error } = await supabase.from("correcoes_loja").insert({ produto_id: p.id, preco: v, preco_site: p.preco });
+    const { error } = await supabase.from("correcoes_loja").insert({ produto_id: p.id, preco: v, preco_site: p.preco, visto_em: visto });
     if (error) props.onErro(error.message); else props.onGravado();
   };
   return (
@@ -555,6 +568,7 @@ function CorrigirPreco(props: { opcao: Opcao; onFechar: () => void; onGravado: (
       <div className="adicionar" style={{ border: 0, padding: 0 }}>
         <div className="linha">
           <input type="text" inputMode="decimal" autoFocus value={texto} onChange={(e) => setTexto(e.target.value)} placeholder="Ex.: 1,29" aria-label="Preço visto na loja" />
+          <input type="date" value={visto} max={hojeISO()} onChange={(e) => setVisto(e.target.value)} aria-label="Visto em" style={{ flex: "0 0 auto", width: 150 }} />
           <button className="btn" type="submit">Gravar</button>
           <button className="btn secundario" type="button" onClick={props.onFechar}>Cancelar</button>
         </div>
@@ -573,6 +587,7 @@ function AnotarPreco(props: {
   const [medida, setMedida] = useState<"L" | "ml" | "kg" | "g" | "un">("L");
   const [pack, setPack] = useState("1");
   const [preco, setPreco] = useState("");
+  const [visto, setVisto] = useState(hojeISO());
   const num = (t: string) => Number(t.replace(",", ".").replace(/[^\d.]/g, ""));
 
   const gravar = async (e: React.FormEvent) => {
@@ -588,7 +603,7 @@ function AnotarPreco(props: {
     else if (medida === "un") { unidades = Math.round(q) * n; qtdUnidade = 1; med = "un"; }
     const { error } = await supabase.rpc("adicionar_preco_manual", {
       p_termo_id: props.termoId, p_mercado: mercado, p_nome: nome.trim(),
-      p_unidades: unidades, p_qtd_unidade: qtdUnidade, p_medida: med, p_preco: v,
+      p_unidades: unidades, p_qtd_unidade: qtdUnidade, p_medida: med, p_preco: v, p_visto_em: visto,
     });
     if (error) props.onErro(error.message); else props.onGravado();
   };
@@ -622,9 +637,14 @@ function AnotarPreco(props: {
           </label>
         </div>
         <p className="ajuda" style={{ margin: 0 }}>Ex.: pack de 6 de 1 L → quantidade 1, litros, no pack 6. Caixa de 12 ovos → quantidade 12, unidades, no pack 1.</p>
-        <label>Preço da embalagem (€)
-          <input type="text" inputMode="decimal" value={preco} onChange={(e) => setPreco(e.target.value)} placeholder="Ex.: 4,74" />
-        </label>
+        <div className="form-linha">
+          <label>Preço da embalagem (€)
+            <input type="text" inputMode="decimal" value={preco} onChange={(e) => setPreco(e.target.value)} placeholder="Ex.: 4,74" />
+          </label>
+          <label>Visto em
+            <input type="date" value={visto} max={hojeISO()} onChange={(e) => setVisto(e.target.value)} />
+          </label>
+        </div>
       </div>
       <div className="linha" style={{ display: "flex", gap: 8, marginTop: 10 }}>
         <button className="btn" type="submit">Gravar</button>
