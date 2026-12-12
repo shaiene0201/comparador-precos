@@ -6,7 +6,7 @@ import {
   supabase, MERCADOS, nomeMercado,
   type Favorito, type Item, type Lista, type MercadoId, type Perfil,
 } from "@/lib/supabase";
-import { PainelPrecos } from "./precos";
+import { PainelPrecos, ChipMercado } from "./precos";
 
 type Aba = "lista" | "favoritos" | "partilha";
 
@@ -291,7 +291,7 @@ function AbaLista(props: {
       <li key={x.id} className={`item${x.comprado ? " feito" : ""}`}>
         <input type="checkbox" checked={x.comprado} onChange={() => props.onAtualizar(x, { comprado: !x.comprado })} aria-label={`Comprado: ${x.nome}`} />
         <span className="nome" onClick={() => props.abrir?.(x)} role={props.abrir ? "button" : undefined}>
-          {x.nome}{x.mercado && <span className="etiqueta">{nomeMercado(x.mercado)}</span>}
+          {x.nome}{x.mercado && <> <ChipMercado id={x.mercado} /></>}
           {props.resumo?.(x)}
         </span>
         {!x.comprado && (

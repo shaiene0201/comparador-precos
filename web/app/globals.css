@@ -144,3 +144,19 @@ details.secao summary { color: var(--suave); cursor: pointer; margin: 0 4px 8px;
 .sugestoes-cadastro button { display: flex; justify-content: space-between; align-items: center; gap: 8px; text-align: left; background: none; border: 0; border-top: 1px solid var(--linha); padding: 10px 12px; }
 .sugestoes-cadastro button:first-child { border-top: 0; }
 .sugestoes-cadastro small { color: var(--suave); font-size: 12px; white-space: nowrap; }
+
+/* cor de cada mercado (o nome vai sempre escrito, a cor so ajuda a ler depressa) */
+.chip-mercado { display: inline-block; font-size: 12px; font-weight: 600; border-radius: 6px; padding: 1px 7px; vertical-align: 1px; white-space: nowrap; }
+.m-continente { background: #e2231a; color: #ffffff; }
+.m-pingodoce { background: #1d1f1e; color: #8ee07a; }
+.m-lidl { background: #1a2f6b; color: #ffd84d; }
+.m-auchan { background: #ffffff; color: #c8102e; box-shadow: inset 0 0 0 1.5px #c8102e; }
+.m-mercadona { background: #f7a440; color: #1b4d2a; }
+.secao h2 .chip-mercado { font-size: 13px; letter-spacing: 0; text-transform: none; }
+.segmentos.pequeno { margin-bottom: 8px; }
+.segmentos.pequeno button { font-size: 13px; padding: 6px 4px; }
+.anotar { width: 100%; margin-bottom: 8px; font-size: 14px; }
+.form-grelha { display: flex; flex-direction: column; gap: 8px; margin-top: 8px; }
+.form-grelha label { display: flex; flex-direction: column; gap: 3px; font-size: 13px; color: var(--suave); flex: 1; min-width: 0; }
+.form-grelha input, .form-grelha select { border: 1px solid var(--linha); border-radius: 10px; padding: 9px 10px; background: #fff; color: var(--texto); font-size: 16px; width: 100%; }
+.form-linha { display: flex; gap: 8px; }

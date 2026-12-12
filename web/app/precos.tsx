@@ -15,7 +15,7 @@ export type Produto = {
   id: number; mercado: string; url: string; nome: string; marca: string; embalagem: string;
   unidades: number | null; qtd_unidade: number | null; medida: string | null;
   preco: number | null; preco_antes: number | null; promocao: boolean; promo_texto: string;
-  disponivel: boolean; preco_em: string | null;
+  disponivel: boolean; preco_em: string | null; manual?: boolean; criado_por?: string | null;
 };
 type TP = { termo_id: number; produto_id: number; entra: boolean; certeza: string; motivo: string; seccao: string; produto: Produto };
 type Termo = { id: number; nome: string; estado: string; descoberto_em: string | null; nota: string };
@@ -37,6 +37,8 @@ export type InfoItem = {
   excluidas: Produto[];
   escolhida: Opcao | null;     // a usada nos totais (fixada, ou a mais barata por medida sem ser pack)
 };
+
+export const ChipMercado = ({ id }: { id: string }) => <span className={`chip-mercado m-${id}`}>{nomeMercado(id)}</span>;
 
 const eur = (v: number | null | undefined) => v == null ? "" : `${v.toFixed(2).replace(".", ",")} €`;
 const rotuloMedida = (m: string | null) => (m === "un" ? "un" : m ?? "");
@@ -105,7 +107,8 @@ export function usePrecos(listaId: string | null, itens: Item[], onErro: (m: str
           cs.push(...((data ?? []) as Correcao[]));
         }
         setCorrecoes(cs);
-        const uids = [...new Set(cs.map((c) => c.user_id))];
+        const uids = [...new Set([...cs.map((c) => c.user_id),
+          ...todos.map((t) => t.produto?.criado_por).filter((x): x is string => !!x)])];
         if (uids.length) {
           const { data: ps } = await supabase.from("perfis").select("id,nome").in("id", uids);
           setNomes(new Map((ps ?? []).map((p) => [p.id as string, ((p.nome as string) ?? "").split(" ")[0]])));
@@ -230,7 +233,7 @@ export function PainelPrecos(props: {
     if (!o) return <span className="preco-linha suave">{item.mercado ? `Sem preço no ${nomeMercado(item.mercado)}` : "Sem preços disponíveis"}</span>;
     return (
       <span className="preco-linha">
-        <b>{eur(o.preco * item.quantidade)}</b> · {nomeMercado(o.produto.mercado)} · {marcaOuNome(o.produto)}
+        <b>{eur(o.preco * item.quantidade)}</b> <ChipMercado id={o.produto.mercado} /> {marcaOuNome(o.produto)}
         {o.porMedida != null && <> · {eur(o.porMedida)}/{rotuloMedida(o.produto.medida)}</>}
         {o.correcao && <span className="etiqueta loja">loja</span>}
         {o.produto.promocao && <span className="etiqueta promo">promo</span>}
@@ -297,7 +300,7 @@ function VisaoRota({ itens, infoPorTermo, onAbrir }: { itens: Item[]; infoPorTer
       </div>
       {ordem.map(([m, linhas]) => (
         <section className="secao" key={m}>
-          <h2>{nomeMercado(m)} <span>{eur(linhas.reduce((s, x) => s + x.o.preco * x.item.quantidade, 0))}</span></h2>
+          <h2><ChipMercado id={m} /> <span>{eur(linhas.reduce((s, x) => s + x.o.preco * x.item.quantidade, 0))}</span></h2>
           <ul className="itens">
             {linhas.map(({ item, o }) => (
               <li className="item clicavel" key={item.id} onClick={() => onAbrir(item)}>
@@ -346,7 +349,7 @@ function VisaoMercado({ itens, infoPorTermo, onAbrir }: { itens: Item[]; infoPor
       {totais.map((t) => (
         <div className={`cartao${t === melhor && t.faltam.length === 0 ? " destaque" : ""}`} key={t.mercado}>
           <div className="linha-mercado">
-            <b>{nomeMercado(t.mercado)}</b>
+            <ChipMercado id={t.mercado} />
             <span className="total-medio">{eur(t.total)}</span>
           </div>
           {t.faltam.length === 0 ? <div className="ajuda">Tem todos os itens da lista.</div> : (
@@ -370,6 +373,11 @@ function DetalheItem(props: {
 }) {
   const { item, info } = props;
   const [corrigir, setCorrigir] = useState<Opcao | null>(null);
+  const [anotar, setAnotar] = useState(false);
+  const [ordem, setOrdemEstado] = useState<"medida" | "embalagem">(() => {
+    try { return localStorage.getItem("ordemPrecos") === "embalagem" ? "embalagem" : "medida"; } catch { return "medida"; }
+  });
+  const setOrdem = (o: "medida" | "embalagem") => { setOrdemEstado(o); try { localStorage.setItem("ordemPrecos", o); } catch { /* ignora */ } };
   const opcoes = (info?.opcoes ?? []).filter((o) => !item.mercado || o.produto.mercado === item.mercado);
   const seccoes = [...new Set(opcoes.map((o) => o.seccao))].sort((a, b) => ORDEM_SECCOES.indexOf(a) - ORDEM_SECCOES.indexOf(b));
   const melhorGeral = opcoes.find((o) => o.porMedida != null);
@@ -393,6 +401,12 @@ function DetalheItem(props: {
     if (erro) props.onErro(erro.message); else props.onMudou();
   };
 
+  const apagarManual = async (pid: number) => {
+    if (!window.confirm("Apagar este preço anotado? Deixa de aparecer para todos.")) return;
+    const { error } = await supabase.rpc("apagar_preco_manual", { p_produto_id: pid });
+    if (error) props.onErro(error.message); else props.onMudou();
+  };
+
   const desfazerCorrecao = async (c: { id: number }) => {
     const { error } = await supabase.from("correcoes_loja").delete().eq("id", c.id);
     if (error) props.onErro(error.message); else props.onMudou();
@@ -409,43 +423,73 @@ function DetalheItem(props: {
           <button className="apagar" onClick={props.onFechar} aria-label="Fechar">✕</button>
         </div>
 
-        {!info?.termo || info.termo.estado === "pendente" ? (
+        <div className="segmentos pequeno" role="tablist" aria-label="Ordenar">
+          <button className={ordem === "medida" ? "ativo" : ""} onClick={() => setOrdem("medida")}>Preço por {medida || "L/kg"}</button>
+          <button className={ordem === "embalagem" ? "ativo" : ""} onClick={() => setOrdem("embalagem")}>Preço da embalagem</button>
+        </div>
+        <button className="btn secundario anotar" onClick={() => setAnotar((v) => !v)}>＋ Anotar preço visto na loja</button>
+        {anotar && item.termo_id != null && (
+          <AnotarPreco termoId={item.termo_id} mercadoInicial={item.mercado ?? "mercadona"} nomeItem={item.nome}
+            onFechar={() => setAnotar(false)} onGravado={() => { setAnotar(false); props.onMudou(); }} onErro={props.onErro} />
+        )}
+
+        {opcoes.length === 0 && (!info?.termo || info.termo.estado === "pendente") ? (
           <div className="vazio">Ainda a procurar este item nos mercados. Toque em "Atualizar agora" ou espere pela recolha da madrugada.</div>
         ) : opcoes.length === 0 ? (
-          <div className="vazio">Nenhum produto equivalente com preço. {info.termo.nota}</div>
+          <div className="vazio">Nenhum produto equivalente com preço. {info?.termo?.nota}</div>
         ) : (
           <>
             {melhorGeral && (
               <div className="aviso">
-                Mais barato por {medida}{seccoes.length > 1 ? ", em qualquer secção" : ""}: <b>{marcaOuNome(melhorGeral.produto)}</b> {descrEmb(melhorGeral.produto)} no {nomeMercado(melhorGeral.produto.mercado)}, {eur(melhorGeral.porMedida)}/{medida}.
+                Mais barato por {medida}{seccoes.length > 1 ? ", em qualquer secção" : ""}: <b>{marcaOuNome(melhorGeral.produto)}</b> {descrEmb(melhorGeral.produto)} no <ChipMercado id={melhorGeral.produto.mercado} />, {eur(melhorGeral.porMedida)}/{medida}.
               </div>
             )}
             {seccoes.map((s) => {
-              const linhas = opcoes.filter((o) => o.seccao === s);
-              const melhor = linhas.find((o) => o.porMedida != null)?.porMedida ?? null;
+              const linhas = opcoes.filter((o) => o.seccao === s)
+                .sort((a, b) => ordem === "embalagem"
+                  ? a.preco - b.preco
+                  : (a.porMedida ?? Infinity) - (b.porMedida ?? Infinity) || a.preco - b.preco);
+              const melhor = ordem === "embalagem"
+                ? Math.min(...linhas.map((o) => o.preco))
+                : linhas.find((o) => o.porMedida != null)?.porMedida ?? null;
               return (
                 <section className="secao" key={s}>
                   <h2>{nomeSeccao(s)}</h2>
-                  <p className="ajuda" style={{ margin: "0 4px 6px" }}>Ordenado pelo preço por {medida}.</p>
+                  <p className="ajuda" style={{ margin: "0 4px 6px" }}>
+                    {ordem === "embalagem" ? "Ordenado pelo preço da embalagem." : `Ordenado pelo preço por ${medida}.`}
+                  </p>
                   <ul className="itens">
                     {linhas.map((o) => {
-                      const dif = o.porMedida != null && melhor ? (o.porMedida / melhor - 1) * 100 : null;
+                      const base = ordem === "embalagem" ? o.preco : o.porMedida;
+                      const dif = base != null && melhor ? (base / melhor - 1) * 100 : null;
+                      const rotuloSelo = ordem === "embalagem" ? "embalagem" : `por ${medida}`;
                       return (
                         <li className="opcao" key={o.produto.id}>
                           <div className="opcao-topo">
                             <span className={`selo${dif != null && dif < 0.5 ? " melhor" : ""}`}>
-                              {dif == null ? "—" : dif < 0.5 ? `🏆 mais barato por ${medida}` : `+${dif.toFixed(0)}% por ${medida}`}
+                              {dif == null ? "—" : dif < 0.5 ? `🏆 mais barato ${ordem === "embalagem" ? "(embalagem)" : rotuloSelo}` : `+${dif.toFixed(0)}% ${rotuloSelo}`}
                             </span>
-                            <b>{eur(o.porMedida)}/{medida}</b>
+                            <b>{ordem === "embalagem" ? eur(o.preco) : `${eur(o.porMedida)}/${medida}`}</b>
                           </div>
-                          <a href={o.produto.url} target="_blank" rel="noreferrer" className="opcao-nome">{o.produto.nome}</a>
+                          {o.produto.manual
+                            ? <span className="opcao-nome">{o.produto.nome}</span>
+                            : <a href={o.produto.url} target="_blank" rel="noreferrer" className="opcao-nome">{o.produto.nome}</a>}
                           <div className="opcao-info">
-                            {nomeMercado(o.produto.mercado)} · {descrEmb(o.produto)} · <b>{eur(o.preco)}</b>
+                            <ChipMercado id={o.produto.mercado} /> {descrEmb(o.produto)} · {ordem === "embalagem"
+                              ? <>{eur(o.porMedida)}/{medida}</> : <b>{eur(o.preco)}</b>}
                             {o.correcao && <> <s>{eur(o.produto.preco)}</s></>}
                             {o.produto.promocao && <span className="etiqueta promo">promoção{o.produto.promo_texto ? `: ${o.produto.promo_texto}` : ""}</span>}
                             {o.certeza === "baixa" && <span className="etiqueta aviso-et">confirmar: {o.motivo}</span>}
                             {o.fixado && <span className="etiqueta">📌 fixado</span>}
                           </div>
+                          {o.produto.manual && (
+                            <div className="opcao-loja">
+                              Anotado na loja {o.produto.preco_em ? new Date(o.produto.preco_em).toLocaleDateString("pt-PT", { day: "2-digit", month: "2-digit" }) : ""}
+                              {o.produto.criado_por && props.nomes.get(o.produto.criado_por) ? ` por ${props.nomes.get(o.produto.criado_por)}` : ""}
+                              {o.produto.preco_em && Date.now() - new Date(o.produto.preco_em).getTime() > 60 * 86_400_000 && " · preço com mais de 2 meses"}
+                              {" · "}<a onClick={() => apagarManual(o.produto.id)}>apagar</a>
+                            </div>
+                          )}
                           {o.correcao && (
                             <div className="opcao-loja">
                               Visto na loja em {new Date(o.correcao.criado_em).toLocaleDateString("pt-PT", { day: "2-digit", month: "2-digit" })}
@@ -475,7 +519,7 @@ function DetalheItem(props: {
             <ul className="itens">
               {info!.excluidas.map((p) => (
                 <li className="item" key={p.id}>
-                  <span className="nome">{p.nome}<small>{nomeMercado(p.mercado)} · {descrEmb(p)}</small></span>
+                  <span className="nome">{p.nome}<small><ChipMercado id={p.mercado} /> {descrEmb(p)}</small></span>
                   <button className="btn secundario" onClick={() => escolha(p, "nenhuma")}>Repor</button>
                 </li>
               ))}
@@ -514,6 +558,77 @@ function CorrigirPreco(props: { opcao: Opcao; onFechar: () => void; onGravado: (
           <button className="btn" type="submit">Gravar</button>
           <button className="btn secundario" type="button" onClick={props.onFechar}>Cancelar</button>
         </div>
+      </div>
+    </form>
+  );
+}
+
+function AnotarPreco(props: {
+  termoId: number; mercadoInicial: string; nomeItem: string;
+  onFechar: () => void; onGravado: () => void; onErro: (m: string) => void;
+}) {
+  const [mercado, setMercado] = useState(props.mercadoInicial);
+  const [nome, setNome] = useState("");
+  const [qtd, setQtd] = useState("1");
+  const [medida, setMedida] = useState<"L" | "ml" | "kg" | "g" | "un">("L");
+  const [pack, setPack] = useState("1");
+  const [preco, setPreco] = useState("");
+  const num = (t: string) => Number(t.replace(",", ".").replace(/[^\d.]/g, ""));
+
+  const gravar = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const q = num(qtd), n = Math.max(1, Math.round(num(pack) || 1)), v = num(preco);
+    if (!nome.trim()) { props.onErro("Escreva o nome do produto, como aparece na loja."); return; }
+    if (!q || q <= 0) { props.onErro("Indique a quantidade da embalagem (ex.: 1 L, 500 g, 12 ovos)."); return; }
+    if (!v || v <= 0 || v > 999) { props.onErro("Esse preço não parece válido."); return; }
+    let unidades = n, qtdUnidade = q, med: "L" | "kg" | "un" = "L";
+    if (medida === "ml") { qtdUnidade = q / 1000; med = "L"; }
+    else if (medida === "g") { qtdUnidade = q / 1000; med = "kg"; }
+    else if (medida === "kg") med = "kg";
+    else if (medida === "un") { unidades = Math.round(q) * n; qtdUnidade = 1; med = "un"; }
+    const { error } = await supabase.rpc("adicionar_preco_manual", {
+      p_termo_id: props.termoId, p_mercado: mercado, p_nome: nome.trim(),
+      p_unidades: unidades, p_qtd_unidade: qtdUnidade, p_medida: med, p_preco: v,
+    });
+    if (error) props.onErro(error.message); else props.onGravado();
+  };
+
+  return (
+    <form className="cartao" onSubmit={gravar} style={{ margin: "10px 0" }}>
+      <b>Anotar preço: {props.nomeItem}</b>
+      <p className="ajuda">Para produtos sem preço no site, como os do Mercadona. Fica visível para todos e entra nas contas.</p>
+      <div className="form-grelha">
+        <label>Mercado
+          <select value={mercado} onChange={(e) => setMercado(e.target.value)}>
+            {MERCADOS.map((m) => <option key={m.id} value={m.id}>{m.nome}</option>)}
+          </select>
+        </label>
+        <label>Produto
+          <input type="text" value={nome} onChange={(e) => setNome(e.target.value)} placeholder="Ex.: Leite meio-gordo Hacendado" />
+        </label>
+        <div className="form-linha">
+          <label>Quantidade
+            <input type="text" inputMode="decimal" value={qtd} onChange={(e) => setQtd(e.target.value)} />
+          </label>
+          <label>Medida
+            <select value={medida} onChange={(e) => setMedida(e.target.value as typeof medida)}>
+              <option value="L">litros</option><option value="ml">ml</option>
+              <option value="kg">kg</option><option value="g">gramas</option>
+              <option value="un">unidades</option>
+            </select>
+          </label>
+          <label>No pack
+            <input type="text" inputMode="numeric" value={pack} onChange={(e) => setPack(e.target.value)} />
+          </label>
+        </div>
+        <p className="ajuda" style={{ margin: 0 }}>Ex.: pack de 6 de 1 L → quantidade 1, litros, no pack 6. Caixa de 12 ovos → quantidade 12, unidades, no pack 1.</p>
+        <label>Preço da embalagem (€)
+          <input type="text" inputMode="decimal" value={preco} onChange={(e) => setPreco(e.target.value)} placeholder="Ex.: 4,74" />
+        </label>
+      </div>
+      <div className="linha" style={{ display: "flex", gap: 8, marginTop: 10 }}>
+        <button className="btn" type="submit">Gravar</button>
+        <button className="btn secundario" type="button" onClick={props.onFechar}>Cancelar</button>
       </div>
     </form>
   );
