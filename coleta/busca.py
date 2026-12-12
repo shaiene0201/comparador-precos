@@ -112,6 +112,13 @@ def _sem_parenteses(nome: str) -> str:
     return re.sub(r"\(.*?\)", " ", nome)
 
 
+def _principal(lista_ws: list[str], palavra: str) -> bool:
+    if not lista_ws:
+        return False
+    primeira = lista_ws[0]
+    return any(primeira == alvo.split()[0] for alvo in SINONIMOS.get(palavra, [palavra]))
+
+
 def ajuste_para(chave: str, nome: str) -> Ajuste:
     if chave in AJUSTES:
         return AJUSTES[chave]
@@ -205,10 +212,14 @@ def classificar_termo(chave: str, nome_termo: str, produtos: list[dict]) -> dict
     provisorios = []
     for p in produtos:
         lista_ws = palavras(p["nome"])
+        # a marca no inicio do nome nao conta ("Compal Feijao Frade" -> "Feijao Frade")
+        marca_ws = palavras(p.get("marca", "") or "")
+        if marca_ws and lista_ws[:len(marca_ws)] == marca_ws and len(lista_ws) > len(marca_ws):
+            lista_ws = lista_ws[len(marca_ws):]
         ws = set(lista_ws)
-        inicio = set(lista_ws[:3])
-        # todas as palavras no nome, e a principal logo no inicio ("Acucar Branco X", nao "Ice Tea Zero Acucar")
-        if not any(all(_contem(ws, w) for w in g) and _contem(inicio, g[0]) for g in aj.alternativas):
+        # o nome tem de COMECAR pela palavra principal do item, e ela tem de ser ela mesma
+        # ("Acucar Branco X" sim; "Iogurte com Acucar", "Bolacha de Acucar" e "Iogurte Acucarado" nao)
+        if not any(all(_contem(ws, w) for w in g) and _principal(lista_ws, g[0]) for g in aj.alternativas):
             out[p["id"]] = Resultado(False, "alta", "não corresponde ao item", "", None)
             continue
         excl = next((t for t in aj.exclui if _contem(ws, t)), None)

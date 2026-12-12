@@ -250,6 +250,9 @@ def main() -> int:
             for i, t in enumerate(termos, 1):
                 if tempo_acabou():
                     break
+                if t["estado"] in ("pronto", "sem_resultados"):
+                    reclassificar(db, t)   # regras novas valem logo, sem esperar pela madrugada
+                    db.commit()
                 processar(db, mercados, t)
                 db.execute("update pedidos_atualizacao set feitos = %s where id = %s", (i, pid))
                 db.commit()
@@ -258,6 +261,12 @@ def main() -> int:
                           where id = %s""", ("erro" if nota and not termos else "feito", nota, pid))
             db.commit()
         else:
+            # primeiro volta a classificar tudo o que ja temos (rapido: so banco), para as regras novas valerem logo
+            for t0 in db.execute("select * from termos where estado in ('pronto', 'sem_resultados')").fetchall():
+                n = reclassificar(db, t0)
+                db.execute("update termos set estado = %s where id = %s", ("pronto" if n else "sem_resultados", t0["id"]))
+            db.commit()
+            print("reclassificacao feita")
             ordem = """order by (estado = 'pendente') desc, descoberto_em nulls first, id"""
             termos = db.execute(f"select * from termos where estado <> 'erro' or pedido_em > now() - interval '2 days' {ordem}").fetchall()
             print(f"{len(termos)} itens para tratar")
