@@ -5,6 +5,7 @@
 // e o botao "Atualizar agora".
 
 import { useCallback, useEffect, useMemo, useState } from "react";
+import { useVoltar } from "./voltar";
 import { supabase, MERCADOS, nomeMercado, type Item } from "@/lib/supabase";
 
 // Mercados cujos precos online valem para Vila Real (Pingo Doce validado em 10/12/2026).
@@ -215,6 +216,7 @@ export function PainelPrecos(props: {
   });
   const setOrdem = (o: Ordem) => { setOrdemEstado(o); try { localStorage.setItem("ordemPrecos", o); } catch { /* ignora */ } };
   const [aberto, setAberto] = useState<Item | null>(null);
+  useVoltar(aberto !== null, () => setAberto(null));
   const porComprar = itens.filter((i) => !i.comprado);
 
   const atualizarAgora = async () => {
@@ -416,6 +418,8 @@ function DetalheItem(props: {
   const { item, info, ordem, setOrdem } = props;
   const [corrigir, setCorrigir] = useState<Opcao | null>(null);
   const [anotar, setAnotar] = useState(false);
+  useVoltar(corrigir !== null, () => setCorrigir(null));
+  useVoltar(anotar, () => setAnotar(false));
   const opcoes = (info?.opcoes ?? []).filter((o) => !item.mercado || o.produto.mercado === item.mercado);
   const seccoes = [...new Set(opcoes.map((o) => o.seccao))].sort((a, b) => ORDEM_SECCOES.indexOf(a) - ORDEM_SECCOES.indexOf(b));
   const melhorGeral = opcoes.find((o) => o.porMedida != null);

@@ -7,6 +7,7 @@ import {
   type Favorito, type Item, type Lista, type MercadoId, type Perfil,
 } from "@/lib/supabase";
 import { PainelPrecos, ChipMercado } from "./precos";
+import { useVoltar } from "./voltar";
 
 type Aba = "lista" | "favoritos" | "partilha";
 
@@ -64,6 +65,7 @@ function Entrar() {
 function App({ sessao }: { sessao: Session }) {
   const eu = sessao.user;
   const [aba, setAba] = useState<Aba>("lista");
+  useVoltar(aba !== "lista", () => setAba("lista"));
   const [listas, setListas] = useState<Lista[]>([]);
   const [listaId, setListaId] = useState<string | null>(null);
   const [itens, setItens] = useState<Item[]>([]);
