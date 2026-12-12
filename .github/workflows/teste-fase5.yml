@@ -1,0 +1,27 @@
+name: Fase 5 - teste Auchan e Lidl
+
+on:
+  workflow_dispatch:
+
+jobs:
+  teste:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      MERCADOS_TESTE: "auchan,lidl"
+      PAUSA_SEGUNDOS: "3"
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - run: pip install -r requirements.txt
+      - name: Recolher precos de teste
+        run: python coleta/teste_viabilidade.py
+      - name: Guardar resultados e HTML bruto
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: resultados-fase5
+          path: saida/
+          retention-days: 14
