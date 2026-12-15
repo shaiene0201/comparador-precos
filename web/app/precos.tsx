@@ -54,16 +54,52 @@ const descrEmb = (p: Produto) => {
   const q = `${Number(p.qtd_unidade)}`.replace(".", ",");
   return p.unidades > 1 ? `${p.unidades} x ${q} ${p.medida}` : `${q} ${p.medida}`;
 };
-/** Quantas embalagens sao precisas: o numero do item e a quantidade da coisa (24 ovos, 8 iogurtes), nao de embalagens. */
-export const embalagensPrecisas = (o: Opcao, qtd: number) => Math.max(1, Math.ceil(qtd / Math.max(1, o.produto.unidades ?? 1)));
-export const custo = (o: Opcao, qtd: number) => o.preco * embalagensPrecisas(o, qtd);
+/** A quantidade do item (botoes - e +) e o numero de embalagens. */
+export const custo = (o: Opcao, qtd: number) => o.preco * qtd;
 const ehOvo = (nome: string) => /^\s*ovo/i.test(nome);
 const tamanhoEmb = (o: Opcao, item: Item) => {
   const d = descrEmb(o.produto);
-  const txt = ehOvo(item.nome) ? d.replace(/ un$/, " ovos") : d;
-  const n = embalagensPrecisas(o, item.quantidade);
-  return n > 1 ? `${n} × ${txt}` : txt;
+  return ehOvo(item.nome) ? d.replace(/ un$/, " ovos") : d;
 };
+
+/** Embalagem pedida no item: "24 un", "1 kg", "500 g", "6 x 1 L". */
+type Alvo = { unidades: number | null; total: number | null; medida: "kg" | "L" | null; texto: string };
+export function lerAlvo(item: Item): Alvo | null {
+  const t = (item.embalagem ?? "").trim();
+  if (!t) return null;
+  const m = t.match(/^(?:(\d+)\s*(?:x|un))?\s*(?:([\d,.]+)\s*(kg|g|L|ml))?$/i);
+  if (!m) return null;
+  const unidades = m[1] ? Number(m[1]) : null;
+  let total: number | null = null, medida: Alvo["medida"] = null;
+  if (m[2]) {
+    const n = Number(m[2].replace(",", "."));
+    const u = m[3].toLowerCase();
+    medida = u === "kg" || u === "g" ? "kg" : "L";
+    total = u === "g" || u === "ml" ? n / 1000 : n;
+  }
+  const texto = ehOvo(item.nome) ? t.replace(/ un$/, " ovos") : t;
+  return { unidades, total, medida, texto };
+}
+const perto = (a: number, b: number) => Math.abs(a - b) <= Math.max(0.002, b * 0.01);
+export function bateAlvo(o: Opcao, alvo: Alvo): boolean {
+  const p = o.produto;
+  const un = p.unidades ?? 1;
+  if (alvo.unidades != null && un !== alvo.unidades) return false;
+  if (alvo.total != null) {
+    if (p.medida !== alvo.medida || p.qtd_unidade == null) return false;
+    // "1 kg" = embalagem de 1 kg (ou pack que da 1 kg); "6 x 1 L" = 6 unidades de 1 L
+    const q = alvo.unidades != null ? Number(p.qtd_unidade) : un * Number(p.qtd_unidade);
+    if (!perto(q, alvo.total)) return false;
+  }
+  return true;
+}
+/** Valor do tamanho de uma opcao, para agrupar e ordenar ("500 g" -> 0.5; caixa de 12 ovos -> 12). */
+const tamanhoValor = (o: Opcao) => {
+  const p = o.produto;
+  if (p.medida === "un" || !p.qtd_unidade) return p.unidades ?? 1;
+  return (p.unidades ?? 1) * Number(p.qtd_unidade);
+};
+
 /** Erros de ligacao (internet falhou) com texto claro em vez do tecnico. */
 export const ehErroDeRede = (m: string) => /failed to fetch|networkerror|load failed|network request failed|fetch failed/i.test(m);
 export async function comRepeticao<T extends { error: unknown }>(fazer: () => Promise<T>): Promise<T> {
@@ -216,20 +252,37 @@ export function usePrecos(listaId: string | null, itens: Item[], onErro: (m: str
 /** A opcao usada nos totais: a fixada; senao a mais barata por medida que nao seja pack (os packs ficam como dica). */
 export type Ordem = "medida" | "embalagem";
 
-export function escolher(info: InfoItem | undefined, mercado: string | null, ordem: Ordem = "medida", qtd = 1): Opcao | null {
+export function escolher(info: InfoItem | undefined, mercado: string | null, ordem: Ordem = "medida"): Opcao | null {
   if (!info) return null;
   const validas = info.opcoes.filter((o) => (!mercado || o.produto.mercado === mercado) && VALE_PARA_VILA_REAL.has(o.produto.mercado));
   const fixada = validas.find((o) => o.fixado);
   if (fixada) return fixada;
   // ovos pequenos (S) so entram nos totais se forem a unica opcao; packs ficam como dica
-  const ordenadas = ordem === "embalagem" ? [...validas].sort((a, b) => custo(a, qtd) - custo(b, qtd)) : validas;
+  const ordenadas = ordem === "embalagem" ? [...validas].sort((a, b) => a.preco - b.preco) : validas;
   const normais = ordenadas.filter((o) => o.seccao !== "pack" && o.seccao !== "S" && o.seccao !== "S/M");
   return normais[0] ?? ordenadas.find((o) => o.seccao !== "pack") ?? ordenadas[0] ?? null;
 }
 
+/** A opcao de um item num mercado (ou em qualquer um): se o item pede uma embalagem, essa primeiro. */
+export function escolherItem(info: InfoItem | undefined, item: Item, mercado: string | null, ordem: Ordem): { o: Opcao | null; semAlvo: boolean } {
+  const alvo = lerAlvo(item);
+  if (info && alvo) {
+    const fixada = info.opcoes.find((o) => o.fixado && (!mercado || o.produto.mercado === mercado) && VALE_PARA_VILA_REAL.has(o.produto.mercado));
+    if (fixada) return { o: fixada, semAlvo: false };
+    const certas = info.opcoes.filter((o) => (!mercado || o.produto.mercado === mercado) && VALE_PARA_VILA_REAL.has(o.produto.mercado) && bateAlvo(o, alvo));
+    if (certas.length) {
+      const ord = ordem === "embalagem" ? [...certas].sort((a, b) => a.preco - b.preco) : certas;
+      // ovos pequenos (S) so se forem a unica opcao, como no resto da app
+      return { o: ord.find((o) => o.seccao !== "S" && o.seccao !== "S/M") ?? ord[0], semAlvo: false };
+    }
+    return { o: escolher(info, mercado, ordem), semAlvo: true };
+  }
+  return { o: escolher(info, mercado, ordem), semAlvo: false };
+}
+
 /** Outros mercados com o mesmo preco mais barato (pelo criterio escolhido no topo). */
 export function empatados(info: InfoItem | undefined, item: Item, ordem: Ordem): Opcao[] {
-  const melhor = escolher(info, item.mercado, ordem, item.quantidade);
+  const { o: melhor, semAlvo } = escolherItem(info, item, item.mercado, ordem);
   if (!info || !melhor || item.mercado || melhor.fixado) return [];
   const chave = (o: Opcao) => ordem === "medida" && o.porMedida != null && melhor.porMedida != null
     ? Math.round(o.porMedida * 100) : Math.round(custo(o, item.quantidade) * 100);
@@ -237,8 +290,8 @@ export function empatados(info: InfoItem | undefined, item: Item, ordem: Ordem):
   const out: Opcao[] = [];
   for (const m of MERCADOS) {
     if (m.id === melhor.produto.mercado || !VALE_PARA_VILA_REAL.has(m.id)) continue;
-    const o = escolher(info, m.id, ordem, item.quantidade);
-    if (o && !o.fixado && chave(o) === chave(melhor)) out.push(o);
+    const r = escolherItem(info, item, m.id, ordem);
+    if (r.o && !r.o.fixado && r.semAlvo === semAlvo && chave(r.o) === chave(melhor)) out.push(r.o);
   }
   return out;
 }
@@ -249,6 +302,7 @@ type Visao = "item" | "rota" | "mercado";
 
 export function PainelPrecos(props: {
   listaId: string; itens: Item[]; onErro: (m: string) => void; onAviso: (m: string) => void;
+  onAtualizar: (item: Item, mud: Partial<Item>) => Promise<void>;
   renderLista: (resumo: (item: Item) => React.ReactNode, abrir: (item: Item) => void) => React.ReactNode;
 }) {
   const { itens, listaId } = props;
@@ -258,7 +312,9 @@ export function PainelPrecos(props: {
     try { return localStorage.getItem("ordemPrecos") === "embalagem" ? "embalagem" : "medida"; } catch { return "medida"; }
   });
   const setOrdem = (o: Ordem) => { setOrdemEstado(o); try { localStorage.setItem("ordemPrecos", o); } catch { /* ignora */ } };
-  const [aberto, setAberto] = useState<Item | null>(null);
+  const [abertoId, setAbertoId] = useState<string | null>(null);
+  const aberto = abertoId ? itens.find((i) => i.id === abertoId) ?? null : null;
+  const setAberto = (i: Item | null) => setAbertoId(i ? i.id : null);
   useVoltar(aberto !== null, () => setAberto(null));
   const porComprar = itens.filter((i) => !i.comprado);
 
@@ -283,7 +339,7 @@ export function PainelPrecos(props: {
     if (!info?.termo || info.termo.estado === "pendente") return <span className="preco-linha suave">A procurar preços…</span>;
     if (info.termo.estado === "sem_resultados") return <span className="preco-linha suave">Nenhum produto equivalente encontrado</span>;
     if (info.termo.estado === "erro") return <span className="preco-linha suave">Erro ao procurar (tenta de novo à noite)</span>;
-    const o = escolher(info, item.mercado, ordem, item.quantidade);
+    const { o, semAlvo } = escolherItem(info, item, item.mercado, ordem);
     if (!o) return <span className="preco-linha suave">{item.mercado ? `Sem preço no ${nomeMercado(item.mercado)}` : "Sem preços disponíveis"}</span>;
     const emp = empatados(info, item, ordem);
     const tam = tamanhoEmb(o, item);
@@ -293,7 +349,8 @@ export function PainelPrecos(props: {
         {emp.map((e) => (
           <span key={e.produto.id}> <ChipMercado id={e.produto.mercado} />{tamanhoEmb(e, item) !== tam && <> {tamanhoEmb(e, item)}</>}</span>
         ))}
-        {" "}{marcaOuNome(o.produto)} · {tam}
+        {" "}{marcaOuNome(o.produto)}{lerAlvo(item) && !semAlvo ? "" : <> · {tam}</>}
+        {semAlvo && <span className="etiqueta aviso-et">sem embalagem de {lerAlvo(item)!.texto}</span>}
         {o.correcao && <span className="etiqueta loja">loja</span>}
         {o.produto.promocao && <span className="etiqueta promo">promo</span>}
         {o.certeza === "baixa" && <span className="etiqueta aviso-et">confirmar</span>}
@@ -332,6 +389,7 @@ export function PainelPrecos(props: {
           item={aberto} listaId={listaId} nomes={nomes} ordem={ordem} setOrdem={setOrdem}
           info={aberto.termo_id != null ? infoPorTermo.get(aberto.termo_id) : undefined}
           onFechar={() => setAberto(null)} onMudou={recarregar} onErro={props.onErro}
+          onAtualizar={(mud) => props.onAtualizar(aberto, mud)}
         />
       )}
     </>
@@ -342,7 +400,7 @@ function VisaoRota({ itens, infoPorTermo, onAbrir, ordem }: { itens: Item[]; inf
   const porMercado = new Map<string, { item: Item; o: Opcao }[]>();
   const semPreco: Item[] = [];
   for (const item of itens) {
-    const o = escolher(item.termo_id != null ? infoPorTermo.get(item.termo_id) : undefined, item.mercado, ordem, item.quantidade);
+    const { o } = escolherItem(item.termo_id != null ? infoPorTermo.get(item.termo_id) : undefined, item, item.mercado, ordem);
     if (!o) { semPreco.push(item); continue; }
     const m = o.produto.mercado;
     porMercado.set(m, [...(porMercado.get(m) ?? []), { item, o }]);
@@ -398,7 +456,7 @@ function totaisPorMercado(itens: Item[], infoPorTermo: Map<number, InfoItem>, or
     const linhas: { item: Item; o: Opcao }[] = [];
     for (const item of itens) {
       if (item.mercado && item.mercado !== m.id) { faltam.push(item); continue; }
-      const o = escolher(item.termo_id != null ? infoPorTermo.get(item.termo_id) : undefined, m.id, ordem, item.quantidade);
+      const { o } = escolherItem(item.termo_id != null ? infoPorTermo.get(item.termo_id) : undefined, item, m.id, ordem);
       if (!o) { faltam.push(item); continue; }
       linhas.push({ item, o });
       total += custo(o, item.quantidade);
@@ -466,14 +524,36 @@ function DetalheItem(props: {
   item: Item; info: InfoItem | undefined; listaId: string; nomes: Map<string, string>;
   ordem: Ordem; setOrdem: (o: Ordem) => void;
   onFechar: () => void; onMudou: () => void; onErro: (m: string) => void;
+  onAtualizar: (mud: Partial<Item>) => Promise<void>;
 }) {
   const { item, info, ordem, setOrdem } = props;
+  const alvo = lerAlvo(item);
   const [corrigir, setCorrigir] = useState<Opcao | null>(null);
   const [anotar, setAnotar] = useState(false);
   useVoltar(corrigir !== null, () => setCorrigir(null));
   useVoltar(anotar, () => setAnotar(false));
   const opcoes = (info?.opcoes ?? []).filter((o) => !item.mercado || o.produto.mercado === item.mercado);
-  const seccoes = [...new Set(opcoes.map((o) => o.seccao))].sort((a, b) => ORDEM_SECCOES.indexOf(a) - ORDEM_SECCOES.indexOf(b));
+  // grupos: sem embalagem pedida, as seccoes de sempre; com embalagem pedida, essa em destaque
+  // e depois um grupo por tamanho (os menores logo abaixo, do mais perto ao mais longe; os maiores no fim)
+  type Grupo = { chave: string; titulo: string; linhas: Opcao[]; destaque?: boolean };
+  const grupos: Grupo[] = [];
+  if (alvo) {
+    const certas = opcoes.filter((o) => bateAlvo(o, alvo));
+    grupos.push({ chave: "alvo", titulo: `Embalagens de ${alvo.texto}`, linhas: certas, destaque: true });
+    const resto = opcoes.filter((o) => !bateAlvo(o, alvo));
+    const ref = alvo.total ?? alvo.unidades ?? 0;
+    const porTam = new Map<string, Opcao[]>();
+    for (const o of resto) {
+      const k = tamanhoEmb(o, item);
+      porTam.set(k, [...(porTam.get(k) ?? []), o]);
+    }
+    const ordemTam = (ls: Opcao[]) => { const v = tamanhoValor(ls[0]); return v <= ref ? ref - v : 1e6 + v; };
+    [...porTam.entries()].sort((a, b) => ordemTam(a[1]) - ordemTam(b[1]))
+      .forEach(([k, ls]) => grupos.push({ chave: k, titulo: `Embalagens de ${k}`, linhas: ls }));
+  } else {
+    const seccoes = [...new Set(opcoes.map((o) => o.seccao))].sort((a, b) => ORDEM_SECCOES.indexOf(a) - ORDEM_SECCOES.indexOf(b));
+    for (const s of seccoes) grupos.push({ chave: s, titulo: nomeSeccao(s), linhas: opcoes.filter((o) => o.seccao === s) });
+  }
   const melhorGeral = opcoes.find((o) => o.porMedida != null);
   const medida = rotuloMedida(melhorGeral?.produto.medida ?? null);
   const precoEm = opcoes.map((o) => o.produto.preco_em).filter(Boolean).sort().at(-1) ?? null;
@@ -517,6 +597,20 @@ function DetalheItem(props: {
           <button className="apagar" onClick={props.onFechar} aria-label="Fechar">✕</button>
         </div>
 
+        <div className="comprar-em">
+          <span>Comprar em:</span>
+          <button className={`chip-escolha${!item.mercado ? " ativo" : ""}`} onClick={() => props.onAtualizar({ mercado: null })}>Qualquer</button>
+          {MERCADOS.map((m) => (
+            <button key={m.id} className={`chip-escolha${item.mercado === m.id ? " ativo" : ""}`}
+              onClick={() => props.onAtualizar({ mercado: item.mercado === m.id ? null : m.id })}>
+              <ChipMercado id={m.id} />
+            </button>
+          ))}
+        </div>
+        {alvo && (
+          <p className="ajuda emb-linha">Embalagem pedida: <b>{alvo.texto}</b> · <a onClick={() => props.onAtualizar({ embalagem: null })}>tirar</a></p>
+        )}
+
         <div className="segmentos pequeno" role="tablist" aria-label="Ordenar">
           <button className={ordem === "medida" ? "ativo" : ""} onClick={() => setOrdem("medida")}>Preço por {medida || "L/kg"}</button>
           <button className={ordem === "embalagem" ? "ativo" : ""} onClick={() => setOrdem("embalagem")}>Preço da embalagem</button>
@@ -535,11 +629,17 @@ function DetalheItem(props: {
           <>
             {melhorGeral && (
               <div className="aviso">
-                Mais barato por {medida}{seccoes.length > 1 ? ", em qualquer secção" : ""}: <b>{marcaOuNome(melhorGeral.produto)}</b> {descrEmb(melhorGeral.produto)} no <ChipMercado id={melhorGeral.produto.mercado} />, {eur(melhorGeral.porMedida)}/{medida}.
+                Mais barato por {medida}{grupos.length > 1 ? ", em qualquer embalagem" : ""}: <b>{marcaOuNome(melhorGeral.produto)}</b> {descrEmb(melhorGeral.produto)} no <ChipMercado id={melhorGeral.produto.mercado} />, {eur(melhorGeral.porMedida)}/{medida}.
               </div>
             )}
-            {seccoes.map((s) => {
-              const linhas = opcoes.filter((o) => o.seccao === s)
+            {grupos.map((g) => {
+              if (g.linhas.length === 0) return (
+                <section className="secao destaque-emb" key={g.chave}>
+                  <h2>{g.titulo}</h2>
+                  <p className="ajuda" style={{ margin: "0 4px 6px" }}>Nenhum mercado tem esta embalagem. Veja os outros tamanhos abaixo.</p>
+                </section>
+              );
+              const linhas = [...g.linhas]
                 .sort((a, b) => ordem === "embalagem"
                   ? a.preco - b.preco
                   : (a.porMedida ?? Infinity) - (b.porMedida ?? Infinity) || a.preco - b.preco);
@@ -547,8 +647,8 @@ function DetalheItem(props: {
                 ? Math.min(...linhas.map((o) => o.preco))
                 : linhas.find((o) => o.porMedida != null)?.porMedida ?? null;
               return (
-                <section className="secao" key={s}>
-                  <h2>{nomeSeccao(s)}</h2>
+                <section className={`secao${g.destaque ? " destaque-emb" : ""}`} key={g.chave}>
+                  <h2>{g.titulo}</h2>
                   <p className="ajuda" style={{ margin: "0 4px 6px" }}>
                     {ordem === "embalagem" ? "Ordenado pelo preço da embalagem." : `Ordenado pelo preço por ${medida}.`}
                   </p>

@@ -15,19 +15,38 @@ const semAcento = (t: string) => t.normalize("NFD").replace(/[\u0300-\u036f]/g, 
 
 const chaveFav = (nome: string, mercado: string | null) => `${nome.trim().toLowerCase()}|${mercado ?? ""}`;
 
-const UNIDADE = /^(kg|quilos?|kilos?|g|gr|grs|gramas?|l|lt|lts|litros?|ml|cl|un|unid|unidades)$/i;
-/** Tira um numero solto do inicio ou do fim do nome: e a quantidade ("Ovos 24", "2 ketchup").
- *  Numero com unidade ("560 g", "1 L") fica no nome: e o tamanho da embalagem. */
-function separarQuantidade(texto: string): { nome: string; quantidade: number | null } {
-  const ps = texto.trim().split(/\s+/);
-  if (ps.length > 1 && /^\d{1,2}$/.test(ps[ps.length - 1])) {
-    return { nome: ps.slice(0, -1).join(" "), quantidade: Math.max(1, Number(ps[ps.length - 1])) };
+const UNID: Record<string, [string, number]> = {
+  kg: ["kg", 1], quilo: ["kg", 1], quilos: ["kg", 1], kilo: ["kg", 1], kilos: ["kg", 1],
+  g: ["kg", 0.001], gr: ["kg", 0.001], grs: ["kg", 0.001], grama: ["kg", 0.001], gramas: ["kg", 0.001],
+  l: ["L", 1], lt: ["L", 1], lts: ["L", 1], litro: ["L", 1], litros: ["L", 1], ml: ["L", 0.001], cl: ["L", 0.01],
+};
+const RE_TAM = new RegExp(`(^|\\s)(\\d+(?:[.,]\\d+)?|um|uma|meio|meia)\\s*(${Object.keys(UNID).sort((x, y) => y.length - x.length).join("|")})(?=\\s|$)`, "i");
+const fmtNum = (n: number) => `${Math.round(n * 1000) / 1000}`.replace(".", ",");
+/** "Ovos 24" -> ("Ovos", "24 un"); "Esparguete 1 kg" -> ("Esparguete", "1 kg"); "Leite 1 L 6" -> ("Leite", "6 x 1 L").
+ *  O tamanho nao faz parte do nome do item: fica como embalagem em destaque. */
+function separarEmbalagem(texto: string): { nome: string; embalagem: string | null } {
+  let t = ` ${texto.trim()} `;
+  let qtd = "";
+  const m = t.match(RE_TAM);
+  if (m && m.index != null) {
+    const palavra: Record<string, number> = { um: 1, uma: 1, meio: 0.5, meia: 0.5 };
+    const n = palavra[m[2].toLowerCase()] ?? Number(m[2].replace(",", "."));
+    const [medida, fator] = UNID[m[3].toLowerCase()];
+    const valor = n * fator;
+    qtd = medida === "kg" ? (valor < 1 ? `${fmtNum(valor * 1000)} g` : `${fmtNum(valor)} kg`)
+      : (valor < 1 ? `${fmtNum(valor * 1000)} ml` : `${fmtNum(valor)} L`);
+    t = t.slice(0, m.index) + " " + t.slice(m.index + m[0].length);
   }
-  if (ps.length > 1 && /^\d{1,2}$/.test(ps[0]) && !UNIDADE.test(ps[1].replace(/[.,]$/, ""))) {
-    return { nome: ps.slice(1).join(" "), quantidade: Math.max(1, Number(ps[0])) };
-  }
-  return { nome: texto.trim(), quantidade: null };
+  let un = "";
+  const ps = t.trim().split(/\s+/).filter(Boolean);
+  const i = ps.findIndex((w, k) => /^\d{1,3}$/.test(w) && (k === ps.length - 1 || k === 0) && ps.length > 1);
+  if (i >= 0) { un = ps[i]; ps.splice(i, 1); }
+  const nome = ps.join(" ").replace(/\s+(de|do|da)$/i, "");
+  const embalagem = un && qtd ? `${un} x ${qtd}` : un ? `${un} un` : qtd || null;
+  return { nome: nome || texto.trim(), embalagem };
 }
+
+const ehOvoNome = (n: string) => /^\s*ovo/i.test(n);
 
 function guardar(chave: string, valor: string) {
   try { localStorage.setItem(chave, valor); } catch { /* modo privado: ignora */ }
@@ -146,23 +165,20 @@ function App({ sessao }: { sessao: Session }) {
   }, [listaId, carregarItens, carregarListas]);
 
   // ------------------------------------------------------------ acoes nos itens
-  const adicionar = async (nomeEscrito: string, mercado: MercadoId | null, quantidadeBase = 1) => {
-    // "Ovos 24" -> item "Ovos", quantidade 24 (a quantidade e da coisa, nao de embalagens).
-    // "Ketchup 560 g" fica com o tamanho no nome: a busca usa-o para escolher o tamanho da embalagem.
-    const { nome: n, quantidade: qtdEscrita } = separarQuantidade(nomeEscrito);
-    const quantidade = qtdEscrita ?? quantidadeBase;
+  const adicionar = async (nomeEscrito: string, mercado: MercadoId | null) => {
+    // o tamanho escrito ("Ovos 24", "Esparguete 1 kg") fica como embalagem em destaque; o item e "Ovos", "Esparguete"
+    const { nome: n, embalagem } = separarEmbalagem(nomeEscrito);
     if (!n || !listaId) return;
     const igual = itens.find((x) => x.nome.toLowerCase() === n.toLowerCase() && x.mercado === mercado);
     if (igual) {
-      // ja esta na lista: se estava comprado, volta a ficar por comprar; senao soma (ou fixa) a quantidade
-      const nova = qtdEscrita != null ? qtdEscrita : igual.quantidade + quantidade;
-      const mud = igual.comprado ? { comprado: false, ...(qtdEscrita != null ? { quantidade: Math.min(99, qtdEscrita) } : {}) }
-        : { quantidade: Math.min(99, nova) };
+      // ja esta na lista: se estava comprado, volta a ficar por comprar; senao soma 1; o tamanho pedido passa a ser o novo
+      const mud: Partial<Item> = igual.comprado ? { comprado: false } : { quantidade: Math.min(99, igual.quantidade + 1) };
+      if (embalagem) mud.embalagem = embalagem;
       await atualizar(igual, mud);
       return;
     }
     const { data, error } = await supabase.from("itens_lista")
-      .insert({ lista_id: listaId, nome: n, mercado, quantidade: Math.min(99, quantidade) }).select("*").single();
+      .insert({ lista_id: listaId, nome: n, mercado, quantidade: 1, embalagem }).select("*").single();
     if (!falhou(error) && data) {
       setItens((xs) => xs.some((x) => x.id === data.id) ? xs : [...xs, data as Item]);
       // item que ainda ninguem procurou: pede ja a procura de precos, sem esperar pela noite
@@ -231,7 +247,7 @@ function App({ sessao }: { sessao: Session }) {
 
         {aba === "lista" && listaId && (
           <PainelPrecos
-            listaId={listaId} itens={itens} onErro={setErro} onAviso={setAviso}
+            listaId={listaId} itens={itens} onErro={setErro} onAviso={setAviso} onAtualizar={atualizar}
             renderLista={(resumo, abrir) => (
               <AbaLista
                 itens={itens} favoritos={favoritos} favPorChave={favPorChave}
@@ -283,7 +299,7 @@ function AbaLista(props: {
 }) {
   const { itens, favoritos, favPorChave } = props;
   const [texto, setTexto] = useState("");
-  const [mercado, setMercado] = useState<MercadoId | "">("");
+  const mercado = "" as MercadoId | "";   // o mercado escolhe-se no detalhe do item ("Comprar em")
   const [cadastro, setCadastro] = useState<{ nome: string; estado: string }[]>([]);
   const campo = useRef<HTMLInputElement>(null);
 
@@ -324,7 +340,7 @@ function AbaLista(props: {
       <li key={x.id} className={`item${x.comprado ? " feito" : ""}`}>
         <input type="checkbox" checked={x.comprado} onChange={() => props.onAtualizar(x, { comprado: !x.comprado })} aria-label={`Comprado: ${x.nome}`} />
         <span className="nome" onClick={() => props.abrir?.(x)} role={props.abrir ? "button" : undefined}>
-          {x.nome}{x.mercado && <> <ChipMercado id={x.mercado} /></>}
+          {x.nome}{x.embalagem && <small className="emb-pedida"> {x.embalagem.replace(" un", ehOvoNome(x.nome) ? " ovos" : " un")}</small>}{x.mercado && <> <ChipMercado id={x.mercado} /></>}
           {props.resumo?.(x)}
         </span>
         {!x.comprado && (
@@ -346,12 +362,6 @@ function AbaLista(props: {
         <div className="linha">
           <input ref={campo} type="text" value={texto} onChange={(e) => setTexto(e.target.value)} placeholder="Ex.: leite meio-gordo" enterKeyHint="done" aria-label="Novo item" />
           <button className="btn" type="submit" disabled={!texto.trim()}>Adicionar</button>
-        </div>
-        <div className="linha">
-          <select value={mercado} onChange={(e) => setMercado(e.target.value as MercadoId | "")} aria-label="Mercado">
-            <option value="">Qualquer mercado (comparar preços)</option>
-            {MERCADOS.map((m) => <option key={m.id} value={m.id}>Só no {m.nome}</option>)}
-          </select>
         </div>
         {doCadastro.length > 0 && (
           <div className="sugestoes-cadastro">

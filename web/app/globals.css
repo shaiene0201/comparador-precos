@@ -168,3 +168,14 @@ details.secao summary { color: var(--suave); cursor: pointer; margin: 0 4px 8px;
 
 /* "mesmo preco no ..." na rota mais barata */
 .item small.empate { color: #1a7f37; font-weight: 600; }
+
+/* embalagem pedida e "Comprar em" no detalhe */
+.emb-pedida { color: var(--suave, #6b6b6b); font-weight: 500; }
+.comprar-em { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin: 4px 0 10px; }
+.comprar-em > span { font-size: 14px; color: #555; margin-right: 2px; }
+.chip-escolha { border: 2px solid transparent; background: #f1f1ee; border-radius: 999px; padding: 3px 6px; font-size: 13px; cursor: pointer; }
+.chip-escolha.ativo { border-color: #1e6b47; background: #e3efe8; font-weight: 600; }
+.emb-linha { margin: 0 4px 10px; }
+.emb-linha a { color: #1e6b47; text-decoration: underline; cursor: pointer; }
+.secao.destaque-emb > h2 { color: #1e6b47; }
+.secao.destaque-emb { border-left: 4px solid #1e6b47; padding-left: 8px; }
