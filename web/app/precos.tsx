@@ -54,6 +54,32 @@ const descrEmb = (p: Produto) => {
   const q = `${Number(p.qtd_unidade)}`.replace(".", ",");
   return p.unidades > 1 ? `${p.unidades} x ${q} ${p.medida}` : `${q} ${p.medida}`;
 };
+/** Quantas embalagens sao precisas: o numero do item e a quantidade da coisa (24 ovos, 8 iogurtes), nao de embalagens. */
+export const embalagensPrecisas = (o: Opcao, qtd: number) => Math.max(1, Math.ceil(qtd / Math.max(1, o.produto.unidades ?? 1)));
+export const custo = (o: Opcao, qtd: number) => o.preco * embalagensPrecisas(o, qtd);
+const ehOvo = (nome: string) => /^\s*ovo/i.test(nome);
+const tamanhoEmb = (o: Opcao, item: Item) => {
+  const d = descrEmb(o.produto);
+  const txt = ehOvo(item.nome) ? d.replace(/ un$/, " ovos") : d;
+  const n = embalagensPrecisas(o, item.quantidade);
+  return n > 1 ? `${n} × ${txt}` : txt;
+};
+/** Erros de ligacao (internet falhou) com texto claro em vez do tecnico. */
+export const ehErroDeRede = (m: string) => /failed to fetch|networkerror|load failed|network request failed|fetch failed/i.test(m);
+export async function comRepeticao<T extends { error: unknown }>(fazer: () => Promise<T>): Promise<T> {
+  const r = await fazer();
+  const msg = (r.error as { message?: string } | null)?.message ?? "";
+  if (r.error && ehErroDeRede(msg)) {
+    await new Promise((ok) => setTimeout(ok, 2500));
+    return fazer();
+  }
+  return r;
+}
+/** Pede ao servidor para procurar os precos desta lista (botao "Atualizar agora" e itens novos). */
+export async function pedirAtualizacao(listaId: string) {
+  return comRepeticao(() => supabase.functions.invoke("pedir-atualizacao", { body: { lista_id: listaId } }));
+}
+
 const hojeISO = () => { const d = new Date(); return new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 10); };
 const ddmm = (iso: string) => { const [, m, d] = iso.slice(0, 10).split("-"); return `${d}/${m}`; };
 const haQuanto = (iso: string | null) => {
@@ -96,7 +122,8 @@ export function usePrecos(listaId: string | null, itens: Item[], onErro: (m: str
         const { data, error } = await supabase.from("termo_produto")
           .select("termo_id,produto_id,entra,certeza,motivo,seccao,produto:produtos(*)")
           .in("termo_id", ids).eq("entra", true).range(de, de + 999);
-        if (error) { onErro(error.message); break; }
+        // falha de internet na consulta automatica: nao assusta ninguem, tenta de novo na proxima volta
+        if (error) { if (!ehErroDeRede(error.message)) onErro(error.message); break; }
         todos.push(...((data ?? []) as unknown as TP[]));
         if (!data || data.length < 1000) break;
       }
@@ -189,15 +216,31 @@ export function usePrecos(listaId: string | null, itens: Item[], onErro: (m: str
 /** A opcao usada nos totais: a fixada; senao a mais barata por medida que nao seja pack (os packs ficam como dica). */
 export type Ordem = "medida" | "embalagem";
 
-export function escolher(info: InfoItem | undefined, mercado: string | null, ordem: Ordem = "medida"): Opcao | null {
+export function escolher(info: InfoItem | undefined, mercado: string | null, ordem: Ordem = "medida", qtd = 1): Opcao | null {
   if (!info) return null;
   const validas = info.opcoes.filter((o) => (!mercado || o.produto.mercado === mercado) && VALE_PARA_VILA_REAL.has(o.produto.mercado));
   const fixada = validas.find((o) => o.fixado);
   if (fixada) return fixada;
   // ovos pequenos (S) so entram nos totais se forem a unica opcao; packs ficam como dica
-  const ordenadas = ordem === "embalagem" ? [...validas].sort((a, b) => a.preco - b.preco) : validas;
+  const ordenadas = ordem === "embalagem" ? [...validas].sort((a, b) => custo(a, qtd) - custo(b, qtd)) : validas;
   const normais = ordenadas.filter((o) => o.seccao !== "pack" && o.seccao !== "S" && o.seccao !== "S/M");
   return normais[0] ?? ordenadas.find((o) => o.seccao !== "pack") ?? ordenadas[0] ?? null;
+}
+
+/** Outros mercados com o mesmo preco mais barato (pelo criterio escolhido no topo). */
+export function empatados(info: InfoItem | undefined, item: Item, ordem: Ordem): Opcao[] {
+  const melhor = escolher(info, item.mercado, ordem, item.quantidade);
+  if (!info || !melhor || item.mercado || melhor.fixado) return [];
+  const chave = (o: Opcao) => ordem === "medida" && o.porMedida != null && melhor.porMedida != null
+    ? Math.round(o.porMedida * 100) : Math.round(custo(o, item.quantidade) * 100);
+  if (ordem === "medida" && melhor.porMedida == null) return [];
+  const out: Opcao[] = [];
+  for (const m of MERCADOS) {
+    if (m.id === melhor.produto.mercado || !VALE_PARA_VILA_REAL.has(m.id)) continue;
+    const o = escolher(info, m.id, ordem, item.quantidade);
+    if (o && !o.fixado && chave(o) === chave(melhor)) out.push(o);
+  }
+  return out;
 }
 
 // ================================================================ visoes
@@ -220,7 +263,7 @@ export function PainelPrecos(props: {
   const porComprar = itens.filter((i) => !i.comprado);
 
   const atualizarAgora = async () => {
-    const { data, error } = await supabase.functions.invoke("pedir-atualizacao", { body: { lista_id: listaId } });
+    const { data, error } = await pedirAtualizacao(listaId);
     if (error) {
       let msg = error.message;
       try { const corpo = await (error as { context?: Response }).context?.json(); if (corpo?.erro) msg = corpo.erro; } catch { /* sem corpo */ }
@@ -240,12 +283,17 @@ export function PainelPrecos(props: {
     if (!info?.termo || info.termo.estado === "pendente") return <span className="preco-linha suave">A procurar preços…</span>;
     if (info.termo.estado === "sem_resultados") return <span className="preco-linha suave">Nenhum produto equivalente encontrado</span>;
     if (info.termo.estado === "erro") return <span className="preco-linha suave">Erro ao procurar (tenta de novo à noite)</span>;
-    const o = escolher(info, item.mercado, ordem);
+    const o = escolher(info, item.mercado, ordem, item.quantidade);
     if (!o) return <span className="preco-linha suave">{item.mercado ? `Sem preço no ${nomeMercado(item.mercado)}` : "Sem preços disponíveis"}</span>;
+    const emp = empatados(info, item, ordem);
+    const tam = tamanhoEmb(o, item);
     return (
       <span className="preco-linha">
-        <b>{eur(o.preco * item.quantidade)}</b> <ChipMercado id={o.produto.mercado} /> {marcaOuNome(o.produto)}
-        {o.porMedida != null && <> · {eur(o.porMedida)}/{rotuloMedida(o.produto.medida)}</>}
+        <b>{eur(custo(o, item.quantidade))}</b> <ChipMercado id={o.produto.mercado} />
+        {emp.map((e) => (
+          <span key={e.produto.id}> <ChipMercado id={e.produto.mercado} />{tamanhoEmb(e, item) !== tam && <> {tamanhoEmb(e, item)}</>}</span>
+        ))}
+        {" "}{marcaOuNome(o.produto)} · {tam}
         {o.correcao && <span className="etiqueta loja">loja</span>}
         {o.produto.promocao && <span className="etiqueta promo">promo</span>}
         {o.certeza === "baixa" && <span className="etiqueta aviso-et">confirmar</span>}
@@ -294,12 +342,12 @@ function VisaoRota({ itens, infoPorTermo, onAbrir, ordem }: { itens: Item[]; inf
   const porMercado = new Map<string, { item: Item; o: Opcao }[]>();
   const semPreco: Item[] = [];
   for (const item of itens) {
-    const o = escolher(item.termo_id != null ? infoPorTermo.get(item.termo_id) : undefined, item.mercado, ordem);
+    const o = escolher(item.termo_id != null ? infoPorTermo.get(item.termo_id) : undefined, item.mercado, ordem, item.quantidade);
     if (!o) { semPreco.push(item); continue; }
     const m = o.produto.mercado;
     porMercado.set(m, [...(porMercado.get(m) ?? []), { item, o }]);
   }
-  const totalRota = [...porMercado.values()].flat().reduce((s, x) => s + x.o.preco * x.item.quantidade, 0);
+  const totalRota = [...porMercado.values()].flat().reduce((s, x) => s + custo(x.o, x.item.quantidade), 0);
   const totais = totaisPorMercado(itens, infoPorTermo, ordem);
   const completo = totais.find((t) => t.faltam.length === 0);
   const grupos = [...porMercado.entries()].sort((a, b) => b[1].length - a[1].length);
@@ -317,13 +365,17 @@ function VisaoRota({ itens, infoPorTermo, onAbrir, ordem }: { itens: Item[]; inf
       </div>
       {grupos.map(([m, linhas]) => (
         <section className="secao" key={m}>
-          <h2><ChipMercado id={m} /> <span>{eur(linhas.reduce((s, x) => s + x.o.preco * x.item.quantidade, 0))}</span></h2>
+          <h2><ChipMercado id={m} /> <span>{eur(linhas.reduce((s, x) => s + custo(x.o, x.item.quantidade), 0))}</span></h2>
           <ul className="itens">
             {linhas.map(({ item, o }) => (
               <li className="item clicavel" key={item.id} onClick={() => onAbrir(item)}>
                 <span className="nome">{item.nome}{item.quantidade > 1 && ` ×${item.quantidade}`}
-                  <small>{o.produto.nome} · {descrEmb(o.produto)}{o.correcao ? " · preço da loja" : ""}</small></span>
-                <b>{eur(o.preco * item.quantidade)}</b>
+                  <small>{o.produto.nome} · {tamanhoEmb(o, item)}{o.correcao ? " · preço da loja" : ""}</small>
+                  {(() => {
+                    const emp = empatados(item.termo_id != null ? infoPorTermo.get(item.termo_id) : undefined, item, ordem);
+                    return emp.length > 0 && <small className="empate">mesmo preço no {emp.map((e) => nomeMercado(e.produto.mercado)).join(", ")}</small>;
+                  })()}</span>
+                <b>{eur(custo(o, item.quantidade))}</b>
               </li>
             ))}
           </ul>
@@ -346,10 +398,10 @@ function totaisPorMercado(itens: Item[], infoPorTermo: Map<number, InfoItem>, or
     const linhas: { item: Item; o: Opcao }[] = [];
     for (const item of itens) {
       if (item.mercado && item.mercado !== m.id) { faltam.push(item); continue; }
-      const o = escolher(item.termo_id != null ? infoPorTermo.get(item.termo_id) : undefined, m.id, ordem);
+      const o = escolher(item.termo_id != null ? infoPorTermo.get(item.termo_id) : undefined, m.id, ordem, item.quantidade);
       if (!o) { faltam.push(item); continue; }
       linhas.push({ item, o });
-      total += o.preco * item.quantidade;
+      total += custo(o, item.quantidade);
     }
     return { mercado: m.id, total, faltam, linhas, algum: linhas.length > 0 };
   }).filter((t) => t.algum).sort((a, b) => a.faltam.length - b.faltam.length || a.total - b.total);
@@ -382,8 +434,8 @@ function VisaoMercado({ itens, infoPorTermo, onAbrir, ordem }: { itens: Item[]; 
                   {t.linhas.map(({ item, o }) => (
                     <li className="item clicavel" key={item.id} onClick={() => onAbrir(item)}>
                       <span className="nome">{item.nome}{item.quantidade > 1 && ` ×${item.quantidade}`}
-                        <small>{o.produto.nome} · {descrEmb(o.produto)}{o.correcao ? " · preço da loja" : ""}{o.produto.manual ? " · anotado na loja" : ""}</small></span>
-                      <b>{eur(o.preco * item.quantidade)}</b>
+                        <small>{o.produto.nome} · {tamanhoEmb(o, item)}{o.correcao ? " · preço da loja" : ""}{o.produto.manual ? " · anotado na loja" : ""}</small></span>
+                      <b>{eur(custo(o, item.quantidade))}</b>
                     </li>
                   ))}
                 </ul>

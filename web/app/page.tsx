@@ -6,7 +6,7 @@ import {
   supabase, MERCADOS, nomeMercado,
   type Favorito, type Item, type Lista, type MercadoId, type Perfil,
 } from "@/lib/supabase";
-import { PainelPrecos, ChipMercado } from "./precos";
+import { PainelPrecos, ChipMercado, ehErroDeRede, pedirAtualizacao } from "./precos";
 import { useVoltar } from "./voltar";
 
 type Aba = "lista" | "favoritos" | "partilha";
@@ -14,6 +14,20 @@ type Aba = "lista" | "favoritos" | "partilha";
 const semAcento = (t: string) => t.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().trim();
 
 const chaveFav = (nome: string, mercado: string | null) => `${nome.trim().toLowerCase()}|${mercado ?? ""}`;
+
+const UNIDADE = /^(kg|quilos?|kilos?|g|gr|grs|gramas?|l|lt|lts|litros?|ml|cl|un|unid|unidades)$/i;
+/** Tira um numero solto do inicio ou do fim do nome: e a quantidade ("Ovos 24", "2 ketchup").
+ *  Numero com unidade ("560 g", "1 L") fica no nome: e o tamanho da embalagem. */
+function separarQuantidade(texto: string): { nome: string; quantidade: number | null } {
+  const ps = texto.trim().split(/\s+/);
+  if (ps.length > 1 && /^\d{1,2}$/.test(ps[ps.length - 1])) {
+    return { nome: ps.slice(0, -1).join(" "), quantidade: Math.max(1, Number(ps[ps.length - 1])) };
+  }
+  if (ps.length > 1 && /^\d{1,2}$/.test(ps[0]) && !UNIDADE.test(ps[1].replace(/[.,]$/, ""))) {
+    return { nome: ps.slice(1).join(" "), quantidade: Math.max(1, Number(ps[0])) };
+  }
+  return { nome: texto.trim(), quantidade: null };
+}
 
 function guardar(chave: string, valor: string) {
   try { localStorage.setItem(chave, valor); } catch { /* modo privado: ignora */ }
@@ -132,19 +146,35 @@ function App({ sessao }: { sessao: Session }) {
   }, [listaId, carregarItens, carregarListas]);
 
   // ------------------------------------------------------------ acoes nos itens
-  const adicionar = async (nome: string, mercado: MercadoId | null, quantidade = 1) => {
-    const n = nome.trim();
+  const adicionar = async (nomeEscrito: string, mercado: MercadoId | null, quantidadeBase = 1) => {
+    // "Ovos 24" -> item "Ovos", quantidade 24 (a quantidade e da coisa, nao de embalagens).
+    // "Ketchup 560 g" fica com o tamanho no nome: a busca usa-o para escolher o tamanho da embalagem.
+    const { nome: n, quantidade: qtdEscrita } = separarQuantidade(nomeEscrito);
+    const quantidade = qtdEscrita ?? quantidadeBase;
     if (!n || !listaId) return;
     const igual = itens.find((x) => x.nome.toLowerCase() === n.toLowerCase() && x.mercado === mercado);
     if (igual) {
-      // ja esta na lista: se estava comprado, volta a ficar por comprar; senao soma a quantidade
-      const mud = igual.comprado ? { comprado: false } : { quantidade: Math.min(99, igual.quantidade + quantidade) };
+      // ja esta na lista: se estava comprado, volta a ficar por comprar; senao soma (ou fixa) a quantidade
+      const nova = qtdEscrita != null ? qtdEscrita : igual.quantidade + quantidade;
+      const mud = igual.comprado ? { comprado: false, ...(qtdEscrita != null ? { quantidade: Math.min(99, qtdEscrita) } : {}) }
+        : { quantidade: Math.min(99, nova) };
       await atualizar(igual, mud);
       return;
     }
     const { data, error } = await supabase.from("itens_lista")
-      .insert({ lista_id: listaId, nome: n, mercado, quantidade }).select("*").single();
-    if (!falhou(error) && data) setItens((xs) => xs.some((x) => x.id === data.id) ? xs : [...xs, data as Item]);
+      .insert({ lista_id: listaId, nome: n, mercado, quantidade: Math.min(99, quantidade) }).select("*").single();
+    if (!falhou(error) && data) {
+      setItens((xs) => xs.some((x) => x.id === data.id) ? xs : [...xs, data as Item]);
+      // item que ainda ninguem procurou: pede ja a procura de precos, sem esperar pela noite
+      const termoId = (data as Item).termo_id;
+      if (termoId != null) {
+        const { data: t } = await supabase.from("termos").select("estado").eq("id", termoId).maybeSingle();
+        if (t?.estado === "pendente") {
+          const { error: e2 } = await pedirAtualizacao(listaId);
+          if (!e2) setAviso(`A procurar preços de "${n}". Leva uns minutos.`);
+        }
+      }
+    }
   };
 
   const atualizar = async (item: Item, mud: Partial<Item>) => {
@@ -196,7 +226,8 @@ function App({ sessao }: { sessao: Session }) {
 
       <main className="conteudo">
         {aviso && <div className="aviso" onClick={() => setAviso("")}>{aviso}</div>}
-        {erro && <div className="erro" onClick={() => setErro("")}>Algo correu mal: {erro} (toque para fechar)</div>}
+        {erro && <div className="erro" onClick={() => setErro("")}>
+          {ehErroDeRede(erro) ? "Sem ligação à internet. Tente de novo daqui a pouco." : `Algo correu mal: ${erro}`} (toque para fechar)</div>}
 
         {aba === "lista" && listaId && (
           <PainelPrecos
