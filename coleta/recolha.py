@@ -28,7 +28,7 @@ import requests
 from psycopg.rows import dict_row
 
 sys.path.insert(0, str(Path(__file__).parent))
-from busca import classificar_termo, slug_serve  # noqa: E402
+from busca import classificar_termo, pontuar_slug, slug_serve  # noqa: E402
 from teste_viabilidade import EXTRATORES, MERCADOS, USER_AGENT, Cliente, ler_sitemap, parece_bloqueio  # noqa: E402
 
 ORCAMENTO_MIN = float(os.environ.get("ORCAMENTO_MIN", "320"))   # GitHub corta aos 360
@@ -163,8 +163,9 @@ def descobrir(db, mercados: dict[str, Mercado], termo: dict) -> None:
             continue
         candidatas = [u for u in m.enderecos() if slug_serve(termo["chave"], termo["nome"], u)]
         ja = {r["url"] for r in db.execute("select url from produtos where mercado = %s", (m.nome,)).fetchall()}
-        # primeiro as que ainda nao conhecemos
-        candidatas.sort(key=lambda u: u in ja)
+        # primeiro as que ainda nao conhecemos e, entre elas, as de nome mais certo
+        # (assim o limite de paginas nao se gasta em "ovo de chocolate" quando se procura "ovos")
+        candidatas.sort(key=lambda u: (u in ja, pontuar_slug(termo["chave"], termo["nome"], u)))
         for url in candidatas[:PAGINAS_DESCOBERTA]:
             if tempo_acabou():
                 return
@@ -244,6 +245,8 @@ def main() -> int:
                 select distinct t.* from termos t join itens_lista i on i.termo_id = t.id
                 join pedidos_atualizacao p on p.lista_id = i.lista_id
                 where p.id = %s and not i.comprado""", (pid,)).fetchall()
+            # itens novos (ainda sem precos) primeiro: sao os que a pessoa esta a espera de ver
+            termos.sort(key=lambda t: t["estado"] != "pendente")
             db.execute("update pedidos_atualizacao set estado = 'a_correr', total = %s, feitos = 0 where id = %s",
                        (len(termos), pid))
             db.commit()
@@ -255,6 +258,16 @@ def main() -> int:
                     db.commit()
                 processar(db, mercados, t)
                 db.execute("update pedidos_atualizacao set feitos = %s where id = %s", (i, pid))
+                db.commit()
+            # itens postos na lista enquanto esta atualizacao corria
+            vistos = {t["id"] for t in termos}
+            for t in db.execute("""
+                    select distinct t.* from termos t join itens_lista i on i.termo_id = t.id
+                    join pedidos_atualizacao p on p.lista_id = i.lista_id
+                    where p.id = %s and not i.comprado and t.estado = 'pendente'""", (pid,)).fetchall():
+                if t["id"] in vistos or tempo_acabou():
+                    continue
+                processar(db, mercados, t)
                 db.commit()
             nota = "; ".join(f"{m.nome}: {m.bloqueado}" for m in mercados.values() if m.bloqueado)
             db.execute("""update pedidos_atualizacao set estado = %s, nota = %s, terminado_em = now()

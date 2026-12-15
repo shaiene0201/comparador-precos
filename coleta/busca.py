@@ -34,6 +34,29 @@ REGRA_PROPRIA = {
 }
 
 
+# ---------------------------------------------------------------- tamanho e quantidade no nome
+_UNIDADES = {"kg": ("kg", 1), "quilo": ("kg", 1), "quilos": ("kg", 1), "kilo": ("kg", 1), "kilos": ("kg", 1),
+             "g": ("kg", 0.001), "gr": ("kg", 0.001), "grs": ("kg", 0.001), "grama": ("kg", 0.001), "gramas": ("kg", 0.001),
+             "l": ("L", 1), "lt": ("L", 1), "lts": ("L", 1), "litro": ("L", 1), "litros": ("L", 1),
+             "ml": ("L", 0.001), "cl": ("L", 0.01)}
+_RE_TAM = re.compile(r"(?<![a-z0-9])(\d+(?:[.,]\d+)?|um|uma|meio|meia)\s*(" + "|".join(sorted(_UNIDADES, key=len, reverse=True)) + r")(?![a-z0-9])")
+_PALAVRA_NUM = {"um": 1.0, "uma": 1.0, "meio": 0.5, "meia": 0.5}
+
+
+def separar_tamanho(texto: str) -> tuple[str, tuple[float, str] | None]:
+    """'Ketchup 560 g' -> ('ketchup', (0.56, 'kg')). Tambem tira um numero solto (quantidade), ex. 'ovos 24'."""
+    t = norm(texto)
+    tam = None
+    m = _RE_TAM.search(t)
+    if m:
+        n = _PALAVRA_NUM.get(m.group(1)) or float(m.group(1).replace(",", "."))
+        medida, fator = _UNIDADES[m.group(2)]
+        tam = (round(n * fator, 4), medida)
+        t = t[:m.start()] + " " + t[m.end():]
+    t = re.sub(r"(?<![a-z0-9.,])\d+(?![a-z0-9.,])", " ", t)   # numero solto = quantidade, nao conta na busca
+    return re.sub(r"\s+", " ", t).strip(), tam
+
+
 @dataclass
 class Ajuste:
     alternativas: list[list[str]]                  # basta um grupo; todas as palavras do grupo no nome
@@ -186,6 +209,12 @@ VARIANTES_IDIOMA = {
     "papel toalha": ["rolo cozinha"],
     "esponja de aco": ["palha de aco"],
     "geladeira": ["frigorifico"],
+    "espaguete": ["esparguete"],
+    "spaghetti": ["esparguete"],
+    "talharim": ["tagliatelle"],
+    "parafuso": ["fusilli", "espirais"],
+    "penne": ["penne", "pene"],
+    "aletria": ["aletria"],
 }
 
 
@@ -214,6 +243,7 @@ SINONIMOS = {
     "moida": ["moida", "picada"],
     "moido": ["moido", "picado"],
     "macarrao": ["massa", "esparguete", "macarrao"],
+    "espaguete": ["esparguete", "espaguete"],
     "mussarela": ["mozzarella", "mozarela", "mussarela"],
     "requeijao": ["requeijao", "queijo creme", "barrar"],
     # "branco" no acucar: os sites escrevem muitas vezes so "granulado" ou "refinado"
@@ -237,8 +267,15 @@ def slug_produto(url: str) -> str:
     return partes[-1] if partes else url.rsplit("/", 1)[-1]
 
 
+def _limpo(chave: str, nome: str):
+    nome_l, tam = separar_tamanho(nome)
+    chave_l, _ = separar_tamanho(chave)
+    return chave_l, nome_l, tam
+
+
 def slug_serve(chave: str, nome: str, url: str) -> bool:
     """O endereco da pagina parece ser deste item? (para escolher que paginas ler)"""
+    chave, nome, _ = _limpo(chave, nome)
     if chave in REGRA_PROPRIA:
         regra = ITENS[REGRA_PROPRIA[chave]]
         ws = set(re.split(r"[^a-z0-9]+", norm(url)))
@@ -266,9 +303,38 @@ def _e_marca_propria(mercado: str, marca: str, nome: str) -> bool:
     return any(f" {m} " in alvo or alvo.strip().startswith(m) for m in MARCA_PROPRIA.get(mercado, ()))
 
 
+def pontuar_slug(chave: str, nome: str, url: str) -> tuple:
+    """Para ler primeiro as paginas com o nome mais certo (menor = melhor):
+    comeca pela palavra principal do item? quantas palavras a mais tem?"""
+    chave, nome, _ = _limpo(chave, nome)
+    alvo = ajuste_para(chave, nome).alternativas if chave not in REGRA_PROPRIA else [palavras(nome)]
+    ws = palavras(" ".join(re.split(r"[^a-z0-9]+", norm(slug_produto(url)))))
+    ws = [w for w in ws if not w.isdigit() and not re.fullmatch(r"\d+[a-z]{0,3}", w)]
+    termo_ws = {w for g in alvo for w in g}
+    comeca = any(ws and _principal(ws, g[0]) for g in alvo if g)
+    extra = sum(1 for w in ws if not _contem(termo_ws, w) and not any(_contem({w}, t) for t in termo_ws))
+    return (0 if comeca else 1, extra, len(ws))
+
+
+def _filtrar_tamanho(out: dict, tam) -> dict:
+    if not tam:
+        return out
+    alvo, medida = tam
+    for pid, r in out.items():
+        if r.entra and r.emb:
+            if r.emb.medida != medida or abs(r.emb.qtd_unidade - alvo) > max(0.002, alvo * 0.01):
+                out[pid] = Resultado(False, "alta", "tamanho diferente do pedido", r.seccao, r.emb)
+    return out
+
+
 def classificar_termo(chave: str, nome_termo: str, produtos: list[dict]) -> dict[int, Resultado]:
     """Classifica todos os produtos candidatos de um termo de uma vez
     (a regra generica precisa de ver o conjunto para escolher a medida e a categoria)."""
+    chave, nome_termo, tam = _limpo(chave, nome_termo)
+    return _filtrar_tamanho(_classificar(chave, nome_termo, produtos), tam)
+
+
+def _classificar(chave: str, nome_termo: str, produtos: list[dict]) -> dict[int, Resultado]:
     out: dict[int, Resultado] = {}
 
     if chave in REGRA_PROPRIA:
@@ -289,11 +355,20 @@ def classificar_termo(chave: str, nome_termo: str, produtos: list[dict]) -> dict
     provisorios = []
     for p in produtos:
         lista_ws = palavras(p["nome"])
-        # a marca no inicio do nome nao conta ("Compal Feijao Frade" -> "Feijao Frade")
-        marca_ws = palavras(p.get("marca", "") or "")
-        if marca_ws and lista_ws[:len(marca_ws)] == marca_ws and len(lista_ws) > len(marca_ws):
-            lista_ws = lista_ws[len(marca_ws):]
-        ws = set(lista_ws)
+        # no inicio do nome podem vir a marca do produto ("Compal Feijao Frade" -> "Feijao Frade")
+        # e palavras que a pessoa escreveu no item, como a marca ("L'Oreal Paris Elvive Oleo..." serve
+        # para "Oleo Elvive"); qualquer outra palavra antes da principal faz o produto nao servir
+        marca_ws = set(palavras(p.get("marca", "") or ""))
+        outros = {w for g in aj.alternativas for w in g[1:]}
+        saltadas = set()
+        while len(lista_ws) > 1:
+            w0 = lista_ws[0]
+            if any(w0 == o or w0.startswith(o) for o in outros):
+                saltadas.add(w0)
+            elif w0 not in marca_ws:
+                break
+            lista_ws = lista_ws[1:]
+        ws = set(lista_ws) | saltadas
         # o nome tem de COMECAR pela palavra principal do item, e ela tem de ser ela mesma
         # ("Acucar Branco X" sim; "Iogurte com Acucar", "Bolacha de Acucar" e "Iogurte Acucarado" nao)
         if not any(all(_contem(ws, w) for w in g) and _principal(lista_ws, g[0]) for g in aj.alternativas):
