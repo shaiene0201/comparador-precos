@@ -24,6 +24,7 @@ export type Lista = { id: string; nome: string; dono: string };
 export type Item = {
   id: string; lista_id: string; nome: string; quantidade: number;
   comprado: boolean; mercado: MercadoId | null; criado_em: string; termo_id: number | null;
+  embalagem?: string | null;   // embalagem pedida, ex. "24 un", "1 kg", "6 x 1 L" (em destaque no detalhe)
 };
 export type Favorito = { id: string; nome: string; mercado: MercadoId | null };
 export type Perfil = { id: string; nome: string | null; email: string | null; foto: string | null };
