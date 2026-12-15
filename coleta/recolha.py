@@ -162,10 +162,14 @@ def descobrir(db, mercados: dict[str, Mercado], termo: dict) -> None:
         if m.bloqueado:
             continue
         candidatas = [u for u in m.enderecos() if slug_serve(termo["chave"], termo["nome"], u)]
-        ja = {r["url"] for r in db.execute("select url from produtos where mercado = %s", (m.nome,)).fetchall()}
-        # primeiro as que ainda nao conhecemos e, entre elas, as de nome mais certo
-        # (assim o limite de paginas nao se gasta em "ovo de chocolate" quando se procura "ovos")
-        candidatas.sort(key=lambda u: (u in ja, pontuar_slug(termo["chave"], termo["nome"], u)))
+        ja = {r["url"]: r["id"] for r in db.execute("select id, url from produtos where mercado = %s", (m.nome,)).fetchall()}
+        # produtos que ja conhecemos (de outros itens) entram logo, sem ler a pagina de novo;
+        # as leituras ficam para os que ainda nao conhecemos, primeiro os de nome mais certo
+        for url in candidatas:
+            if url in ja:
+                db.execute("""insert into termo_produto (termo_id, produto_id, entra) values (%s, %s, false)
+                              on conflict do nothing""", (termo["id"], ja[url]))
+        candidatas = sorted((u for u in candidatas if u not in ja), key=lambda u: pontuar_slug(termo["chave"], termo["nome"], u))
         for url in candidatas[:PAGINAS_DESCOBERTA]:
             if tempo_acabou():
                 return

@@ -206,6 +206,15 @@ VARIANTES_IDIOMA = {
     "sabao liquido": ["detergente roupa liquido"],
     "detergente de louca": ["detergente loica"],
     "louca": ["loica"],
+    # os sites quase nunca escrevem "lavar": "Sal Maquina Loica", "Detergente Maquina Roupa"
+    "maquina de lavar loica": ["maquina loica", "maquina"],
+    "maquina lavar loica": ["maquina loica", "maquina"],
+    "maquina de lavar louca": ["maquina loica", "maquina"],
+    "maquina lavar louca": ["maquina loica", "maquina"],
+    "maquina de lavar roupa": ["maquina roupa", "roupa"],
+    "maquina lavar roupa": ["maquina roupa", "roupa"],
+    "lava loica": ["loica"],
+    "lava louca": ["loica"],
     "papel toalha": ["rolo cozinha"],
     "esponja de aco": ["palha de aco"],
     "geladeira": ["frigorifico"],
@@ -330,8 +339,9 @@ def _filtrar_tamanho(out: dict, tam) -> dict:
 def classificar_termo(chave: str, nome_termo: str, produtos: list[dict]) -> dict[int, Resultado]:
     """Classifica todos os produtos candidatos de um termo de uma vez
     (a regra generica precisa de ver o conjunto para escolher a medida e a categoria)."""
-    chave, nome_termo, tam = _limpo(chave, nome_termo)
-    return _filtrar_tamanho(_classificar(chave, nome_termo, produtos), tam)
+    # o tamanho escrito no nome (itens antigos, ex. "Sal maquina 2 kg") nao filtra: a app mostra-o em destaque
+    chave, nome_termo, _ = _limpo(chave, nome_termo)
+    return _classificar(chave, nome_termo, produtos)
 
 
 def _classificar(chave: str, nome_termo: str, produtos: list[dict]) -> dict[int, Resultado]:
